@@ -3,11 +3,14 @@
 /vendor/build/
 /vendor/src/
 /vendor/prefix/
+/vendor/PsychoFrameDeps.xcframework/
+/vendor/*.zip
+/vendor/*.zip.sha256
 .DS_Store
 *.xcuserstate
 .swiftpm/
 
-# Headers synced from vendor/prefix by scripts/deps.sh
+# Legacy headers left by pre-XCFramework builds
 /Sources/CReelDeps/include/libavcodec/
 /Sources/CReelDeps/include/libavformat/
 /Sources/CReelDeps/include/libavutil/

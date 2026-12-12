@@ -8,6 +8,10 @@
 #include <string.h>
 #include <zlib.h>
 
+int psychoframe_deps_is_gpl(void) {
+    return PSYCHOFRAME_DEPS_IS_GPL;
+}
+
 const char *reel_err_string(int errnum, char *buf, size_t buflen) {
     if (av_strerror(errnum, buf, buflen) < 0) { snprintf(buf, buflen, "error %d", errnum); }
     return buf;

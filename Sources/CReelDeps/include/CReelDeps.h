@@ -1,5 +1,10 @@
 #ifndef CREELDEPS_H
 #define CREELDEPS_H
+#include "PsychoFrameConfig.h"
+#if PSYCHOFRAME_DEPS_IS_GPL
+#include "dvdread/dvd_reader.h"
+#include "dvdnav/dvdnav.h"
+#endif
 #include <libavformat/avformat.h>
 #include <libavformat/avio.h>
 #include <libavcodec/avcodec.h>
@@ -14,6 +19,9 @@
 #include <ass/ass.h>
 #include <stddef.h>
 #include <stdint.h>
+
+// Reports the linked archive's license flavor (1 for GPL, 0 for LGPL).
+int psychoframe_deps_is_gpl(void);
 
 // Swift cannot import function-like macros such as AVERROR(e) or av_err2str(),
 // nor the FFERRTAG-based constants. Expose them as functions here.

@@ -1,4 +1,4 @@
-import Foundation
+import CReelDeps
 
 /// Licensing and dependency flavor used to compile the vendored FFmpeg stack.
 public enum PsychoFrameBuildFlavor: String, Sendable, Hashable, CaseIterable {
@@ -58,13 +58,9 @@ public enum PsychoFrame {
     /// Minimum supported macOS deployment version.
     public static let minimumMacOSVersion: String = "27.0"
 
-    /// Active dependency licensing flavor selected at build time.
+    /// License flavor compiled into the linked dependency archive.
     public static var buildFlavor: PsychoFrameBuildFlavor {
-        #if PSYCHOFRAME_LGPL
-        .lgpl
-        #else
-        .gpl
-        #endif
+        psychoframe_deps_is_gpl() == 1 ? .gpl : .lgpl
     }
 
     /// Capabilities supported by the active build flavor.

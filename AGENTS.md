@@ -37,6 +37,7 @@ Every bespoke Psycho Frame capability MUST be gated through `PsychoFrameConfigur
 - **Static Vendor Packaging:** Package static `arm64` vendor dependencies into `PsychoFrameDeps.xcframework` (replacing local `vendor/prefix` and `.unsafeFlags` in M1).
 - **Never import Homebrew FFmpeg headers:** Swift's Clang importer must only see the repo's vendored headers. Homebrew FFmpeg headers have a different struct layout and cause runtime `SIGBUS`.
 - **GPL/LGPL Build-Flavor Seam:** v1 builds GPL-3.0 FFmpeg (`--enable-gpl --enable-version3` with `libdvdread` and `libdvdnav` for `VIDEO_TS`) behind an explicit build-flavor seam (`gpl` vs. `lgpl`) so a future dual LGPL/GPL (`Option C`) release can omit GPL-only components cleanly.
+- **Flavor detection:** `PsychoFrame.buildFlavor` must read `psychoframe_deps_is_gpl()` from the linked archive. Keep filesystem probes and flavor compiler flags out of `Package.swift`.
 - **Modern FFmpeg C APIs Only:** Target FFmpeg 8/9 non-deprecated C APIs. Do not introduce deprecated codec, channel-layout, or side-data APIs.
 
 ## 5. Verification Commands and Safety Rules

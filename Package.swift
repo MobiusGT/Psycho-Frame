@@ -1,10 +1,21 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
-// Static libraries built by scripts/deps.sh (migrated to PsychoFrameDeps.xcframework in M1).
-// Their headers are synced into Sources/CReelDeps/include so Swift never picks up Homebrew's
-// FFmpeg headers.
-let vendorLib = Context.packageDirectory + "/vendor/prefix/lib"
+// Publish the ZIP on an existing dependency release first. Before tagging the Swift package,
+// set release to ("deps-1.2.3", "gpl", "<SwiftPM checksum from the uploaded .sha256 file>").
+// Use the asset's actual release tag and flavor. Keep nil for local XCFramework builds.
+let release: (tag: String, flavor: String, checksum: String)? = nil
+let deps: Target
+if let release {
+    let base = "https://github.com/MobiusGT/Psycho-Frame/releases/download/\(release.tag)"
+    deps = .binaryTarget(
+        name: "PsychoFrameDeps",
+        url: "\(base)/PsychoFrameDeps-\(release.flavor).xcframework.zip",
+        checksum: release.checksum
+    )
+} else {
+    deps = .binaryTarget(name: "PsychoFrameDeps", path: "vendor/PsychoFrameDeps.xcframework")
+}
 
 let package = Package(
     name: "PsychoFrame",
@@ -15,22 +26,16 @@ let package = Package(
         .library(name: "ReelEngine", targets: ["ReelEngine"]),
     ],
     targets: [
+        deps,
+        .target(name: "ReelCore"),
+        // Objective-C exception guards for AVFoundation (Swift cannot catch NSException).
+        .target(name: "ReelObjCSupport"),
+        // Test doubles that raise, linked by tests only.
+        .target(name: "ReelObjCTestSupport"),
         .target(
-            name: "CReelDeps",
-            path: "Sources/CReelDeps",
-            publicHeadersPath: "include",
+            name: "ReelEngine",
+            dependencies: ["PsychoFrameDeps", "ReelCore", "ReelObjCSupport"],
             linkerSettings: [
-                .unsafeFlags(["-L\(vendorLib)"]),
-                .linkedLibrary("ass"),
-                .linkedLibrary("harfbuzz"),
-                .linkedLibrary("freetype"),
-                .linkedLibrary("fribidi"),
-                .linkedLibrary("avformat"),
-                .linkedLibrary("avcodec"),
-                .linkedLibrary("swscale"),
-                .linkedLibrary("swresample"),
-                .linkedLibrary("avutil"),
-                .linkedLibrary("dav1d"),
                 .linkedLibrary("z"),
                 .linkedLibrary("bz2"),
                 .linkedLibrary("iconv"),
@@ -45,25 +50,24 @@ let package = Package(
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Security"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("QuartzCore"),
+                .linkedFramework("Metal"),
+                .linkedFramework("IOSurface"),
+                .linkedFramework("AppKit"),
             ]
         ),
-        .target(name: "ReelCore"),
-        // Objective-C exception guards for AVFoundation (Swift cannot catch NSException).
-        .target(name: "ReelObjCSupport"),
-        // Test doubles that raise; linked by tests only.
-        .target(name: "ReelObjCTestSupport"),
-        .target(name: "ReelEngine", dependencies: ["CReelDeps", "ReelCore", "ReelObjCSupport"]),
         .target(
             name: "PsychoFrame",
-            dependencies: ["ReelCore", "ReelEngine"],
-            swiftSettings: [.swiftLanguageMode(.v6)]
+            dependencies: ["ReelCore", "ReelEngine", "PsychoFrameDeps"]
         ),
         // Local headless verification harness (not exported as a SwiftPM product).
-        .executableTarget(name: "reelctl", dependencies: ["ReelEngine", "ReelCore", "CReelDeps"]),
+        .executableTarget(name: "reelctl", dependencies: ["ReelEngine", "ReelCore", "PsychoFrameDeps"]),
         .testTarget(name: "ReelCoreTests", dependencies: ["ReelCore"]),
         .testTarget(
             name: "ReelEngineTests",
-            dependencies: ["ReelEngine", "ReelCore", "CReelDeps", "ReelObjCSupport", "ReelObjCTestSupport"]
+            dependencies: ["ReelEngine", "ReelCore", "PsychoFrameDeps", "ReelObjCSupport", "ReelObjCTestSupport"]
         ),
     ],
     swiftLanguageModes: [.v6]
