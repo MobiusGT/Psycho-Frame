@@ -1,22 +1,18 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
-// Static libraries built by scripts/deps.sh. Their headers are synced into
-// Sources/CReelDeps/include so Swift never picks up Homebrew's FFmpeg headers.
+// Static libraries built by scripts/deps.sh (migrated to PsychoFrameDeps.xcframework in M1).
+// Their headers are synced into Sources/CReelDeps/include so Swift never picks up Homebrew's
+// FFmpeg headers.
 let vendorLib = Context.packageDirectory + "/vendor/prefix/lib"
 
-let mainActorByDefault: [SwiftSetting] = [.defaultIsolation(MainActor.self)]
-
 let package = Package(
-    name: "Reel",
+    name: "PsychoFrame",
     platforms: [.macOS(.v27)],
     products: [
-        .executable(name: "Reel", targets: ["Reel"]),
-        .executable(name: "reelctl", targets: ["reelctl"]),
-    ],
-    dependencies: [
-        // Auto-update (app-updates CONTRACT.md). Only the Reel app target links it.
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
+        .library(name: "PsychoFrame", targets: ["PsychoFrame"]),
+        .library(name: "ReelCore", targets: ["ReelCore"]),
+        .library(name: "ReelEngine", targets: ["ReelEngine"]),
     ],
     targets: [
         .target(
@@ -57,19 +53,18 @@ let package = Package(
         // Test doubles that raise; linked by tests only.
         .target(name: "ReelObjCTestSupport"),
         .target(name: "ReelEngine", dependencies: ["CReelDeps", "ReelCore", "ReelObjCSupport"]),
-        .target(name: "ReelUI", dependencies: ["ReelCore"], swiftSettings: mainActorByDefault),
-        .executableTarget(
-            name: "Reel",
-            dependencies: ["ReelUI", "ReelEngine", "ReelCore", .product(name: "Sparkle", package: "Sparkle")],
-            swiftSettings: mainActorByDefault
+        .target(
+            name: "PsychoFrame",
+            dependencies: ["ReelCore", "ReelEngine"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
         ),
+        // Local headless verification harness (not exported as a SwiftPM product).
         .executableTarget(name: "reelctl", dependencies: ["ReelEngine", "ReelCore", "CReelDeps"]),
         .testTarget(name: "ReelCoreTests", dependencies: ["ReelCore"]),
-        .testTarget(name: "ReelEngineTests", dependencies: ["ReelEngine", "ReelCore", "CReelDeps", "ReelObjCSupport", "ReelObjCTestSupport"]),
-        .testTarget(name: "ReelUITests", dependencies: ["ReelUI", "ReelCore"]),
-        // The app's own wiring (Now Playing, media keys, Picture in Picture) through fakes only.
-        // It links Sparkle through Reel but never creates an Updater.
-        .testTarget(name: "ReelTests", dependencies: ["Reel", "ReelUI", "ReelCore"], swiftSettings: mainActorByDefault),
+        .testTarget(
+            name: "ReelEngineTests",
+            dependencies: ["ReelEngine", "ReelCore", "CReelDeps", "ReelObjCSupport", "ReelObjCTestSupport"]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
