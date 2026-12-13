@@ -38,23 +38,14 @@ Do **not** run a raw `git merge upstream/main`: upstream commits frequently touc
 
 Instead, run this workflow whenever syncing upstream fixes:
 
-1. **Fetch upstream:**
-   ```sh
-   git fetch upstream
-   ```
+1. Create a `sync/upstream-YYYY-MM-DD` branch and run `scripts/upstream-triage.sh`.
+   Use `--no-fetch` offline or `--upstream-ref <ref>` to inspect another tip.
+   The final Sync Log row supplies the last reviewed SHA. Candidates are limited
+   to ReelCore, ReelEngine, CReelDeps and scripts/deps.sh. **HIGH-RISK SEAM OVERLAP**
+   means the commit touches a file changed locally since that SHA. Review
+   **STANDARD** changes too, including any coupled support files.
 
-2. **List candidate commits touching tracked paths since the last synced SHA:**
-   ```sh
-   git log --reverse --oneline <LAST_SYNCED_SHA>..upstream/main -- \
-     Sources/ReelCore \
-     Sources/ReelEngine \
-     Sources/CReelDeps \
-     scripts/deps.sh \
-     scripts/patches \
-     Sources/ReelObjCSupport
-   ```
-
-3. **Inspect path-filtered diffs for each candidate commit:**
+2. **Inspect path-filtered diffs for each candidate commit:**
    ```sh
    git show --stat <COMMIT_SHA>
    git show <COMMIT_SHA> -- \
@@ -66,25 +57,25 @@ Instead, run this workflow whenever syncing upstream fixes:
      Sources/ReelObjCSupport
    ```
 
-4. **Triage each commit into one of three dispositions:**
+3. **Triage each commit into one of three dispositions:**
    - **Adopt:** Bug fixes, correctness/crash fixes, HDR/color/subtitle fixes, performance wins, or FFmpeg patch updates confined to tracked paths. Apply directly (with matching core/engine unit tests where applicable).
    - **Adapt:** Useful engine or dependency changes that intersect Psycho Frame's seams (for example `scripts/deps.sh` version bumps that must be reconciled with `PsychoFrameDeps.xcframework` and the GPL-3.0 / LGPL build-flavor seam, or `PlaybackEngine` hook points used by `Sources/PsychoFrame/`). Port surgically while keeping edits to upstream files minimal.
    - **Skip:** Standalone app UI, Reel-specific user preferences, IINA migration helpers, Sparkle auto-update wiring, or changes superseded by Psycho Frame's architecture.
 
-5. **Apply changes safely:**
+4. **Apply changes safely:**
    - Prefer `git cherry-pick --no-commit <COMMIT_SHA>` followed by resetting/discarding any changes outside tracked paths, or apply a path-scoped patch (`git diff <COMMIT_SHA>^ <COMMIT_SHA> -- <tracked-paths> | git apply --3way`).
    - Respect the **Strict Additive Boundary** in `AGENTS.md`: never move Psycho Frame bespoke logic into upstream files during conflict resolution.
    - Never pull Homebrew header search paths or deprecated FFmpeg C APIs into `CReelDeps` or `ReelEngine`.
 
-6. **Verify before committing:**
-   - Run `swift package dump-package` (confirm zero Sparkle or `ReelUI` leakage).
-   - Run `swiftlint lint --strict`.
-   - Run Swift Testing suites (`ReelCoreTests`, `ReelEngineTests`, and `PsychoFrameTests`) with `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8` and `REEL_NO_UPDATES=1`.
-   - If `scripts/deps.sh` or `CReelDeps` changed, rebuild the static vendor deps / `PsychoFrameDeps.xcframework` and re-verify headless `reelctl` checks.
+5. **Mandatory merge gate** on the sync branch
+   - Run the exact commands printed by the script for manifest integrity, strict lint,
+     the PsychoFrame build, PsychoFrameTests, ReelCoreTests and the standalone
+     PsychoFrameHarness `--self-test`. Require all checks to pass before merging.
+   - For engine changes also run ReelEngineTests. For dependency or bridge changes,
+     rebuild the XCFramework first and recheck headless reelctl.
 
-7. **Record the sync:**
-   - Append a row to the Sync Log below with the new high-water upstream SHA and triage summary.
-   - Log the session in local untracked `/.llm-work-log.md`.
+6. **Record the sync** in the local work log and append the reviewed upstream tip
+   and dispositions below. Keep the full 40-character SHA in the second column.
 
 ## Sync Log
 

@@ -1,0 +1,280 @@
+import CoreMedia
+import CoreVideo
+import Foundation
+import Metal
+import PsychoFrame
+
+struct Check: Encodable {
+    let name: String
+    let passed: Bool
+    let detail: String
+    var line: String { "\(passed ? "PASS" : "FAIL")  \(name)" + (detail.isEmpty ? "" : "  " + detail) }
+}
+
+struct Report: Encodable {
+    let mode: String
+    var checks: [Check] = []
+    var passed: Bool { !checks.isEmpty && checks.allSatisfy(\.passed) }
+    private enum CodingKeys: CodingKey { case mode, checks, passed, summary }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(checks, forKey: .checks)
+        try container.encode(passed, forKey: .passed)
+        try container.encode(summary, forKey: .summary)
+    }
+
+    var summary: String { "\(checks.filter(\.passed).count)/\(checks.count) checks passed" }
+}
+
+extension PsychoFrameConfiguration {
+    static func harness(decoder: DecoderPolicy, audio: Bool = false, burst: Bool = false,
+                        peaks: Bool = false) -> Self {
+        var features: Set<PsychoFrameCapability> = [
+            .packetIndex, .frameTap, .gopRingBuffer, .pipelineTelemetry, .frameTelemetry,
+            .inMemoryLibassHotReload, .subtitleBoundingRects, .offClockFrameCapture,
+            .boundedRangePlayback, .externalAudioSync, .videoTSCatalog
+        ]
+        if burst { features.insert(.frameStepAudioBurst) }
+        if peaks { features.insert(.exactPTSAudioPeaks) }
+        return .init(enabledCapabilities: features, decoderPolicy: decoder, audioOutputEnabled: audio)
+    }
+}
+
+@MainActor
+final class Verification {
+    private let progress: (Check) -> Void
+    private var report: Report
+    private var stage = "Setup"
+
+    init(mode: String, progress: @escaping (Check) -> Void) {
+        report = Report(mode: mode)
+        self.progress = progress
+    }
+
+    func run(media: URL? = nil) async -> Report {
+        let player = PsychoFrameController(configuration: .harness(
+            decoder: media == nil ? .forceSoftwareRaw : .automatic, burst: media == nil, peaks: media == nil
+        ))
+        do {
+            if let media {
+                try await inspect(media, player)
+            } else {
+                try await selfTest(player)
+            }
+        } catch {
+            record(Check(name: stage, passed: false, detail: String(describing: error)))
+        }
+        await player.close()
+        return report
+    }
+
+    private func record(_ check: Check) {
+        report.checks.append(check)
+        progress(check)
+    }
+
+    private func verify(_ condition: Bool, _ detail: String = "") throws {
+        guard condition else { throw HarnessError(detail.isEmpty ? "Unexpected result" : detail) }
+        record(Check(name: stage, passed: true, detail: detail))
+    }
+
+    private func require<T>(_ value: T?, _ message: String) throws -> T {
+        guard let value else { throw HarnessError(message) }
+        return value
+    }
+
+    private func waitUntil(_ ready: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !(await ready()) {
+            guard ContinuousClock.now < deadline else { throw HarnessError("Timed out") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func inspect(_ url: URL, _ player: PsychoFrameController) async throws {
+        stage = "Local media"
+        let source: MediaSource
+        if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+            stage = "VIDEO_TS catalog"
+            let titles = try await PsychoFrameTools.catalogDVD(at: url).titles
+            let title = try require(titles.first { !$0.isStub }, "No playable title")
+            try verify(!titles.isEmpty, "\(titles.count) titles, testing #\(title.id)")
+            source = .dvdTitle(folderURL: url, titleIndex: title.id)
+        } else {
+            source = .file(url)
+        }
+        stage = "Probe"
+        let probe = try await PsychoFrameTools.probe(source)
+        try verify(probe.codedSize != nil, "\(probe.formatName) / \(probe.codecName), \(probe.audioTracks.count) audio")
+        stage = "Open and index"
+        try await player.load(source)
+        let index = try require(player.packetIndex, "Missing packet index")
+        try verify(!index.isEmpty, "\(index.count) packets, \(index.keyframeIndices.count) keyframes")
+        stage = "Decode"
+        let first = try require(await player.currentFrameSnapshot(), "No decoded frame")
+        try verify(first.width > 0 && first.height > 0, "\(first.width)×\(first.height) \(first.decoderKind)")
+        stage = "Seek"
+        let target = index.entries[min(index.count / 3, 25)]
+        try await player.seek(index.rationalTime(for: target).cmTime)
+        let landed = try require(await player.currentFrameSnapshot(), "Missing seek result")
+        try verify(landed.pts.cmTime.isNumeric && (target.frameIndex == 0 || landed.pts.rawPTS != first.pts.rawPTS), "PTS \(landed.pts.rawPTS)")
+        stage = "Step"
+        let next = try require(try await player.stepFrame(by: 1), "No stepped frame")
+        try verify(index.count == 1 || next.pts.rawPTS > landed.pts.rawPTS, "PTS \(next.pts.rawPTS)")
+        stage = "Color and pipeline"
+        let pipeline = try require(player.activePipelineInfo, "Missing pipeline")
+        let color = next.effectiveColorMetadata
+        try verify(color.bitDepth > 0, "\(pipeline.decoderName) \(pipeline.colorSpaceSummary)")
+        stage = "Diagnostics"
+        let metrics = try require(player.diagnostics, "Missing diagnostics")
+        try verify(metrics.lastDecodeTimeMs.isFinite, String(format: "%.2f ms decode, %d drops, %.2f ms sync",
+            metrics.lastDecodeTimeMs, metrics.droppedFrameCount, metrics.avSyncOffsetMs))
+        stage = "Subtitles"
+        if let track = probe.subtitleTracks.first { try await player.selectSubtitleTrack(track.streamIndex) }
+        let codecs = probe.subtitleTracks.map(\.codec).joined(separator: ", ")
+        try verify(probe.subtitleTracks.isEmpty || player.selectedSubtitleTrackID == probe.subtitleTracks.first?.streamIndex,
+                   "\(probe.subtitleTracks.count) tracks\(codecs.isEmpty ? "" : " " + codecs), \(player.renderedSubtitleRects.count) visible boxes")
+    }
+
+    private func selfTest(_ player: PsychoFrameController) async throws {
+        stage = "Synthetic media"
+        let folder = URL.temporaryDirectory.appending(path: "pf-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await Fixtures.generate(in: folder)
+        let file = folder.appending(path: "grid.mkv")
+        let probe = try await PsychoFrameTools.probe(.file(file))
+        try verify(probe.pixelCrop.left == 8 && probe.codecName == "h264")
+        try await inspect(file, player)
+        try await transport(player)
+        try await video(player)
+        try await subtitles(player)
+        try await timeline(player, folder)
+        stage = "Lossless clip"
+        let clip = MediaSource.file(folder.appending(path: "clip.mkv"))
+        try await PsychoFrameTools.exportLosslessClip(from: .file(file),
+            range: .init(startMs: 0, endMs: 1000), to: folder.appending(path: "clip.mkv"))
+        let clipped = try await PsychoFrameTools.indexVideoPackets(clip)
+        let output = try await PsychoFrameTools.probe(clip)
+        let original = try require(player.packetIndex, "Missing source index")
+        try verify(output.codecName == probe.codecName && clipped.count == 25
+                   && clipped.entries.map(\.pts) == original.entries.prefix(25).map(\.pts), "\(clipped.count) packets")
+        await player.close()
+        stage = "DVD fixture"
+        let disc = try await SyntheticDVDFixture()
+        defer { withExtendedLifetime(disc) {} }
+        try await inspect(disc.videoTSURL, player)
+        stage = "DVD title playback"
+        try await player.openVideoTSTitle(disc.videoTSURL, titleIndex: 1)
+        await player.play()
+        try await waitUntil { player.clock.currentTime.seconds > 0.08 }
+        await player.pause()
+        try verify(player.isSourceInterlaced && player.activePipelineInfo?.decoderName == "mpeg2video")
+        await player.close()
+    }
+
+    private func transport(_ player: PsychoFrameController) async throws {
+        stage = "Play and pause"
+        let start = player.clock.currentTime
+        await player.play()
+        try await waitUntil { player.clock.currentTime > start }
+        await player.pause()
+        try verify(player.playbackState == .paused && player.clock.effectiveRate == 0)
+        stage = "Exact seek"
+        try await player.seek(CMTime(value: 1, timescale: 1))
+        let frame = try require(await player.currentFrameSnapshot(), "Missing frame")
+        try verify(frame.pts.milliseconds == 1000 && player.currentFrameIndex == 25, "\(frame.pts.milliseconds) ms")
+        stage = "Five-frame neighborhood"
+        let strip = await player.bufferedFrames(around: frame.pts, radius: 2)
+        try verify(strip.map { $0.pts.milliseconds } == [920, 960, 1000, 1040, 1080])
+        stage = "Cached GOP step"
+        let startTime = ContinuousClock.now
+        let stepped = try await player.stepFrame(by: 1)
+        let elapsed = ContinuousClock.now - startTime
+        let back = try await player.stepFrame(by: -1)
+        try verify(stepped?.pts == strip[3].pts && back?.pts == frame.pts && elapsed < .milliseconds(5),
+                   String(format: "%.3f ms forward, reverse PTS %@", Double(elapsed.components.attoseconds) / 1e15,
+                          String(back?.pts.rawPTS ?? -1)))
+        stage = "Raw Metal YCbCr"
+        let device = try require(MTLCreateSystemDefaultDevice(), "No Metal device")
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
+        let textures = try require(cache, "No texture cache")
+        let bound = frame.pixelBuffer.withUnsafeBuffer { buffer in
+            guard CVPixelBufferGetIOSurface(buffer) != nil, CVPixelBufferGetPlaneCount(buffer) == 2 else { return false }
+            return [MTLPixelFormat.r8Unorm, .rg8Unorm].enumerated().allSatisfy { plane, format in
+                var texture: CVMetalTexture?
+                let status = CVMetalTextureCacheCreateTextureFromImage(nil, textures, buffer, nil, format,
+                    CVPixelBufferGetWidthOfPlane(buffer, plane), CVPixelBufferGetHeightOfPlane(buffer, plane), plane, &texture)
+                return status == kCVReturnSuccess && texture.flatMap(CVMetalTextureGetTexture) != nil
+            }
+        }
+        try verify(frame.decoderKind == .software && bound)
+    }
+
+    private func video(_ player: PsychoFrameController) async throws {
+        stage = "Crop, aspect, nearest and zoom"
+        let size = CGSize(width: 640, height: 360)
+        player.updateViewportContainerSize(size)
+        let original = player.videoContentRect
+        player.viewportDisplayPolicy = .init(cropMode: .rawCoded, aspectMode: .storagePAR, scalingFilter: .nearest)
+        player.viewportTransform = .init(zoom: 2, pan: .init(x: 10, y: 5))
+        try verify(original.height < 360 && player.videoContentRect == CGRect(x: -310, y: -175, width: 1280, height: 720)
+                   && player.viewportGeometry?.policy.scalingFilter == .nearest)
+        player.viewportDisplayPolicy = .default
+        player.viewportTransform = .identity
+        stage = "Color override"
+        player.colorOverride = .init(matrix: .bt709, range: .full)
+        let frame = try require(await player.currentFrameSnapshot(), "Missing frame")
+        try verify(frame.effectiveColorMetadata.range == .full && frame.effectiveColorMetadata.yCbCrMatrix == "bt709")
+        player.colorOverride = nil
+    }
+
+    private func subtitles(_ player: PsychoFrameController) async throws {
+        stage = "ASS A/B collision"
+        try await player.setLiveASSOverride(Fixtures.script(["Baseline"]))
+        let collision = Fixtures.script([#"{\an5\pos(320,180)}First cue"#, #"{\an5\pos(325,185)}Second cue"#])
+        try await player.setLiveASSOverride(collision, slot: .secondary)
+        let count = player.renderedSubtitleRects.count
+        await player.setActiveLiveASSSlot(.secondary)
+        let boxes = player.renderedSubtitleRects
+        try verify(count == 1 && boxes.count == 2 && boxes[0].videoRect.intersects(boxes[1].videoRect))
+        await player.setActiveLiveASSSlot(.primary)
+        stage = "Off-clock subtitle capture"
+        let time = player.clock.currentTime
+        let clean = try await player.captureFrame(atMs: 500)
+        let composite = try await player.captureFrame(atMs: 500, includeSubtitles: true)
+        let pixels = try require(composite.dataProvider?.data, "Missing image data")
+        let plain = try require(clean.dataProvider?.data, "Missing image data")
+        try verify(player.activeLiveASSSlot == .primary && player.renderedSubtitleRects.count == 1
+                   && player.clock.currentTime == time && composite.width == clean.width && !CFEqual(pixels, plain))
+    }
+
+    private func timeline(_ player: PsychoFrameController, _ folder: URL) async throws {
+        stage = "Bounded A-B loop with pre-roll"
+        try await player.playRange(.init(startMs: 500, endMs: 800), preRoll: .milliseconds(100), loop: true)
+        let generation = await player.clock.generation
+        let start = player.clock.currentTime.seconds
+        try await waitUntil { await player.clock.generation > generation && player.clock.currentTime.seconds < 0.6 }
+        await player.pause()
+        try verify(start >= 0.39 && start < 0.5 && player.clock.currentTime.seconds < 0.8)
+        stage = "External audio sync"
+        let external = ExternalAudioSource(url: folder.appending(path: "tone.mka"), offsetPTS: .init(milliseconds: 125))
+        try await player.attachExternalAudio(external)
+        try await waitUntil { player.audioPeaks?.trackIndex == 0 }
+        try await player.seek(.zero)
+        var burst: FrameStepAudioBurst?
+        player.setFrameStepAudioBurstHandler { burst = $0 }
+        _ = try await player.stepFrame(by: 1)
+        let delayed = burst?.samples.allSatisfy { $0 == 0 } == true
+        _ = try await player.stepFrame(by: 4)
+        player.setFrameStepAudioBurstHandler(nil)
+        try verify(player.externalAudioSource == external && delayed && burst?.duration == .milliseconds(60)
+                   && burst?.samples.contains { $0 != 0 } == true)
+        stage = "Active waveform peaks"
+        let peaks = try require(player.audioPeaks, "Missing peaks")
+        try verify(peaks.trackIndex == 0 && peaks.sampleRate == 48000 && peaks.buckets.contains { $0.rms > 0 })
+    }
+}

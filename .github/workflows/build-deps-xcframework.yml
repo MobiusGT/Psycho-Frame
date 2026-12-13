@@ -9,13 +9,8 @@ on:
         required: true
         default: gpl
         options: [gpl, lgpl]
-      deployment_target:
-        description: Minimum macOS version
-        type: string
-        required: false
-        default: '27.0'
       release_tag:
-        description: Optional existing GitHub Release tag for the two assets
+        description: Dependency release deps-X.Y.Z (also publishes vX.Y.Z). Leave empty for artifacts only
         type: string
         required: false
 
@@ -27,11 +22,16 @@ jobs:
     runs-on: xcode-27
     env:
       PSYCHOFRAME_FLAVOR: ${{ inputs.flavor }}
-      MACOSX_DEPLOYMENT_TARGET: ${{ inputs.deployment_target || '27.0' }}
+      MACOSX_DEPLOYMENT_TARGET: '27.0'
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Validate dependency tag
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ -z "$TAG" || "$TAG" =~ ^deps-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
       - name: Check Apple Silicon and install build tools
         run: |
           test "$(uname -m)" = arm64
@@ -41,16 +41,29 @@ jobs:
           brew install meson ninja nasm pkgconf autoconf automake libtool
       - run: ./scripts/deps.sh
       - run: ./scripts/package-xcframework.sh
-      - name: Verify SwiftPM checksum
+      - name: Verify packaged DVD bridge and SwiftPM checksum
+        env:
+          TAG: ${{ inputs.release_tag }}
         working-directory: vendor
         run: |
+          slice=PsychoFrameDeps.xcframework/macos-arm64
+          cmp ../Sources/CReelDeps/include/CReelDeps.h "$slice/Headers/CReelDeps.h"
+          xcrun nm -gUj "$slice/libPsychoFrameDeps.a" > "$RUNNER_TEMP/symbols"
+          for helper in catalog_read catalog_free probe_css_library check_title_css_encrypted; do
+            grep -Fxq "_psychoframe_dvd_$helper" "$RUNNER_TEMP/symbols"
+          done
           zip="PsychoFrameDeps-$PSYCHOFRAME_FLAVOR.xcframework.zip"
           test "$(swift package compute-checksum "$zip")" = "$(cut -d ' ' -f1 "$zip.sha256")"
+          if [[ -n "$TAG" ]]; then
+            ../scripts/prepare-release-manifest.sh "$TAG" "$PSYCHOFRAME_FLAVOR" \
+              "$(cut -d ' ' -f1 "$zip.sha256")" > Package.swift
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: PsychoFrameDeps-${{ inputs.flavor }}
           if-no-files-found: error
           path: |
+            vendor/Package.swift
             vendor/PsychoFrameDeps-${{ inputs.flavor }}.xcframework.zip
             vendor/PsychoFrameDeps-${{ inputs.flavor }}.xcframework.zip.sha256
 
@@ -61,15 +74,35 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with:
           name: PsychoFrameDeps-${{ inputs.flavor }}
-      - name: Attach assets to the existing release
+          path: ${{ runner.temp }}/release
+      - name: Publish dependencies before exposing the SwiftPM tag
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          TAG: ${{ inputs.release_tag }}
           FLAVOR: ${{ inputs.flavor }}
         run: |
+          version="v${TAG#deps-}"
           zip="PsychoFrameDeps-$FLAVOR.xcframework.zip"
-          gh release upload -- "$RELEASE_TAG" "$zip" "$zip.sha256"
+          assets="$RUNNER_TEMP/release"
+          (cd "$assets" && sha256sum -c "$zip.sha256")
+          test -s "$assets/Package.swift"
+          existing=$(git ls-remote --tags origin "refs/tags/$version")
+          test -z "$existing" || { echo "$version already exists"; exit 1; }
+          # Create a child of the dispatched revision. Only the tag will reference it.
+          cp "$assets/Package.swift" Package.swift
+          git add -- Package.swift
+          test "$(git diff --cached --name-only)" = Package.swift
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -m "Pin $FLAVOR dependencies for $version"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+            gh release upload "$TAG" "$assets/$zip" "$assets/$zip.sha256"
+          else
+            gh release create "$TAG" "$assets/$zip" "$assets/$zip.sha256" --target "$GITHUB_SHA" \
+              --title "PsychoFrameDeps $version ($FLAVOR)" --notes "Static macOS arm64 dependencies" --latest=false
+          fi
+          git push origin "HEAD:refs/tags/$version"
