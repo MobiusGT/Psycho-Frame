@@ -53,6 +53,7 @@ public final class PsychoFrameController {
     }
 
     @ObservationIgnored private(set) var engine: PlaybackEngine?
+    @ObservationIgnored var activeSource: MediaSource?
     @ObservationIgnored var observation: PlaybackTelemetry?
     @ObservationIgnored private var handler: PlaybackTelemetry.Handler?
     @ObservationIgnored private var events: Task<Void, Never>?
@@ -80,7 +81,7 @@ public final class PsychoFrameController {
     @ObservationIgnored var subtitlePlaybackTask: Task<Void, Never>?
     @ObservationIgnored var subtitleRevision: UInt64 = 0
     @ObservationIgnored var subtitleRenderGeneration: UInt64 = 0
-    @ObservationIgnored var loadedEmbeddedFontURL: URL?
+    @ObservationIgnored var loadedEmbeddedFontSource: MediaSource?
     @ObservationIgnored var lastSubtitleOverlay: RenderedSubtitleOutput?
     @ObservationIgnored var peakTask: Task<Void, Never>?
     @ObservationIgnored var burstHandler: (@MainActor @Sendable (FrameStepAudioBurst) -> Void)?
@@ -165,9 +166,27 @@ public final class PsychoFrameController {
         observation?.setHandler(handler)
     }
 
+    /// Convenience alias for `open(_:)`.
+    @discardableResult
+    public func load(_ source: MediaSource) async throws -> MediaInfo {
+        try await open(source)
+    }
+
+    /// Convenience helper opening a 1-based DVD `VIDEO_TS` title (requires `.videoTSCatalog` / `.videoTSDVD`).
+    @discardableResult
+    public func openVideoTSTitle(_ folderURL: URL, titleIndex: Int, angle: Int = 1) async throws -> MediaInfo {
+        try await open(.dvdTitle(folderURL: folderURL, titleIndex: titleIndex, angle: angle))
+    }
+
     @discardableResult
     public func open(_ source: MediaSource) async throws -> MediaInfo {
-        let url = try source.url
+        if source.isDVDTitle {
+            guard PsychoFrame.buildFlavor == .gpl else {
+                throw PsychoFrameError.dvdUnsupportedInBuildFlavor
+            }
+            try requireCapability(.videoTSDVD)
+        }
+        _ = try source.url
         try Task.checkCancellation()
         resetTimeline()
         resetSubtitlesBeforeOpen()
@@ -187,6 +206,7 @@ public final class PsychoFrameController {
         telemetry?.setHandler(handler)
         observation = telemetry
         engine = player
+        activeSource = nil
         clock.bind(nil)
         mediaInfo = nil
         tracks = nil
@@ -205,6 +225,8 @@ public final class PsychoFrameController {
             _ = await pending?.result
             await previous?.close()
             try Task.checkCancellation()
+            let target = try source.resolveOpenTarget(dvdCSSLibraryPath: configuration.dvdCSSLibraryPath)
+            try Task.checkCancellation()
             if let displayLayer { await player.attach(displayLayer: displayLayer) }
             if let telemetry { await player.setVideoObservation(telemetry) }
             await player.setMuted(configuration.slowMotionAudioPolicy.mutes(at: rate))
@@ -217,7 +239,7 @@ public final class PsychoFrameController {
                     return nil
                 }
             }()
-            let info = try await player.open(url)
+            let info = try await player.open(target.url, inputFormat: target.inputFormat)
             let indexed = try await indexedTask
             try Task.checkCancellation()
             if info.videoStreamIndex != nil, await player.lastLandedFrame() == nil {
@@ -240,6 +262,7 @@ public final class PsychoFrameController {
             try Task.checkCancellation()
             guard engine === player else { throw CancellationError() }
             opening = nil
+            activeSource = source
             let base = info.videoStream?.timeBase ?? Rational(1, 1_000)
             let resolvedStartPTS = start ?? payload.packetIndex?.startTimePTS ?? 0
             streamTimebase = base
@@ -296,6 +319,7 @@ public final class PsychoFrameController {
             if engine === player {
                 opening = nil
                 engine = nil
+                activeSource = nil
                 observation = nil
                 ringBuffer?.evictAll()
                 ringBuffer = nil
@@ -425,6 +449,7 @@ public final class PsychoFrameController {
         displayOverrideSyncTask?.cancel()
         displayOverrideSyncTask = nil
         engine = nil
+        activeSource = nil
         observation?.setHandler(nil)
         observation = nil
         ringBuffer?.evictAll()

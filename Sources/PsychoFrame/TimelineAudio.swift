@@ -73,7 +73,7 @@ extension PsychoFrameController {
     private var activeAudio: (source: MediaSource, index: Int?)? {
         if let externalAudioSource { return (.file(externalAudioSource.url), externalAudioSource.trackIndex) }
         guard let info = mediaInfo, let index = info.audioStreamIndex else { return nil }
-        return (.file(info.url), index)
+        return (activeSource ?? .file(info.url), index)
     }
 
     func refreshPeaks() {

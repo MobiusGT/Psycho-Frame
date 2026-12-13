@@ -14,7 +14,8 @@ extension PsychoFrameController {
     public func generateThumbnailStrip(count: Int, maxDimension: Int) throws -> AsyncThrowingStream<TimelineThumbnail, Error> {
         try requireCapability(.backgroundKeyframeThumbnailStrip)
         guard let mediaInfo else { throw EngineError.notOpen }
-        return PsychoFrameTools.generateThumbnailStrip(from: .file(mediaInfo.url), count: count, maxDimension: maxDimension)
+        let source = activeSource ?? .file(mediaInfo.url)
+        return PsychoFrameTools.generateThumbnailStrip(from: source, count: count, maxDimension: maxDimension)
     }
 }
 
@@ -56,7 +57,7 @@ private actor ThumbnailCursor {
         do {
             try Task.checkCancellation()
             if decoder == nil {
-                let reader = try ReelEngine.MediaSource(url: source.url, interrupt: interrupt, trackLog: false)
+                let reader = try source.openEngineReader(interrupt: interrupt, trackLog: false)
                 decoder = try OfflineVideoReader(reader, keyframesOnly: true)
             }
             guard let decoder else { return nil }

@@ -26,7 +26,7 @@ extension PsychoFrameTools {
         }
         progress?(0)
         try Task.checkCancellation()
-        if ClipExporter.outputFileType(for: url) != nil, ClipExporter.outputFileType(for: destinationURL) != nil {
+        if !source.isDVDTitle, ClipExporter.outputFileType(for: url) != nil, ClipExporter.outputFileType(for: destinationURL) != nil {
             _ = try await ClipExporter.export(source: url, range: start...end, to: destinationURL)
         } else {
             guard ["mkv", "mov", "mp4"].contains(ext) else { throw ClipExportError.unsupportedFormat(ext) }

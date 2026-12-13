@@ -120,17 +120,21 @@ extension PsychoFrameController {
             throw SubtitleError.unsupportedFormat(track.format.rawValue)
         }
 
+        let currentSource = activeSource ?? .file(info.url)
         let origin = MediaTime(clock.origin) ?? .zero
         let payload = try await ContainerSubtitleLoader.loadEmbeddedTrack(
-            from: info.url,
+            from: currentSource,
             streamIndex: trackID,
             format: track.format,
             title: track.title,
             language: track.language,
-            videoOrigin: origin
+            videoOrigin: origin,
+            dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
         )
         try Task.checkCancellation()
-        guard revision == subtitleRevision, mediaInfo?.url == info.url else { throw CancellationError() }
+        guard revision == subtitleRevision, (activeSource ?? mediaInfo.map { .file($0.url) }) == currentSource else {
+            throw CancellationError()
+        }
 
         let subEngine = try await ensureSubtitleEngine()
         try await subEngine.setEmbeddedTrack(payload)
@@ -220,15 +224,19 @@ extension PsychoFrameController {
 
     func loadEmbeddedFontsIfNeeded(into subEngine: PsychoFrameSubtitleEngine) async throws {
         guard let info = mediaInfo else { return }
-        guard loadedEmbeddedFontURL != info.url else { return }
-        loadedEmbeddedFontURL = info.url
+        let currentSource = activeSource ?? .file(info.url)
+        guard loadedEmbeddedFontSource != currentSource else { return }
+        loadedEmbeddedFontSource = currentSource
         guard info.streams.contains(where: { $0.kind == .attachment }) else {
             try await subEngine.setEmbeddedFonts([])
             return
         }
-        let fonts = try await ContainerSubtitleLoader.extractEmbeddedFonts(from: info.url)
+        let fonts = try await ContainerSubtitleLoader.extractEmbeddedFonts(
+            from: currentSource,
+            dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
+        )
         try Task.checkCancellation()
-        guard mediaInfo?.url == info.url else { return }
+        guard (activeSource ?? mediaInfo.map { .file($0.url) }) == currentSource else { return }
         try await subEngine.setEmbeddedFonts(fonts)
     }
 
@@ -339,7 +347,7 @@ extension PsychoFrameController {
         subtitleRefreshTask?.cancel()
         subtitleRefreshTask = nil
         selectedSubtitleTrackID = nil
-        loadedEmbeddedFontURL = nil
+        loadedEmbeddedFontSource = nil
         lastSubtitleOverlay = nil
         subtitleLayerHost?.clear()
         if !renderedSubtitleRects.isEmpty {
@@ -362,7 +370,7 @@ extension PsychoFrameController {
         subtitleRefreshTask?.cancel()
         subtitleRefreshTask = nil
         selectedSubtitleTrackID = nil
-        loadedEmbeddedFontURL = nil
+        loadedEmbeddedFontSource = nil
         lastSubtitleOverlay = nil
         subtitleLayerHost?.clear()
         if !renderedSubtitleRects.isEmpty {

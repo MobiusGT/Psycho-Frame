@@ -288,7 +288,8 @@ final class GOPRingBuffer: @unchecked Sendable {
 /// `PlaybackEngine`'s active decoder or display layer.
 enum GOPWindowDecoder {
     struct Request: Sendable {
-        let url: URL
+        let source: MediaSource
+        let dvdCSSLibraryPath: URL?
         let videoStreamIndex: Int
         let demuxer: Demuxer?
         let format: VideoFormat
@@ -501,8 +502,11 @@ enum GOPWindowDecoder {
         }
 
         // Fallback path: private zero-side-effect MediaSource seek + demux.
-        let source = try ReelEngine.MediaSource(
-            url: request.url, preferredVideoStream: request.videoStreamIndex, interrupt: interrupt, trackLog: false
+        let source = try request.source.openEngineReader(
+            preferredVideoStream: request.videoStreamIndex,
+            interrupt: interrupt,
+            trackLog: false,
+            dvdCSSLibraryPath: request.dvdCSSLibraryPath
         )
         for idx in 0..<source.streamCount where idx != request.videoStreamIndex {
             source.stream(idx)?.pointee.discard = AVDISCARD_ALL

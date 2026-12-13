@@ -7,13 +7,19 @@ public enum PsychoFrameTools {
     /// Each job owns its demuxer, including its blocking I/O interrupt callback.
     @concurrent
     static func withReader<Result: Sendable>(
-        _ source: MediaSource, _ body: @Sendable (ReelEngine.MediaSource) throws -> Result
+        _ source: MediaSource,
+        dvdCSSLibraryPath: URL? = nil,
+        _ body: @Sendable (ReelEngine.MediaSource) throws -> Result
     ) async throws -> Result {
         let interrupt = ReadInterrupt()
         return try await withTaskCancellationHandler {
             do {
                 try Task.checkCancellation()
-                let reader = try ReelEngine.MediaSource(url: source.url, interrupt: interrupt, trackLog: false)
+                let reader = try source.openEngineReader(
+                    interrupt: interrupt,
+                    trackLog: false,
+                    dvdCSSLibraryPath: dvdCSSLibraryPath
+                )
                 let result = try body(reader)
                 try Task.checkCancellation()
                 return result
@@ -57,9 +63,15 @@ public enum MediaProber {
         let crop = pixelCrop(parameters)
         let geometry = video.map { Geometry($0, crop: crop) }
         let dolbyVision = video != nil ? DolbyVisionProbe.config(of: streamPointer) : nil
-        let color = try video.map { video in
-            try videoColor(reader, parameters: stream.codecpar, depth: video.bitDepth, dolbyVision: dolbyVision)
+        let probedFrame = try video.map { video in
+            try videoColorAndFieldOrder(
+                reader,
+                parameters: stream.codecpar,
+                depth: video.bitDepth,
+                dolbyVision: dolbyVision
+            )
         }
+        let fieldOrder = probedFrame?.fieldOrder ?? (video != nil ? FieldOrder(parameters.field_order) : .progressive)
         return MediaProbeResult(
             formatName: reader.formatName, streamIndex: index,
             codedSize: video.map { VideoSize(width: $0.width, height: $0.height) },
@@ -70,8 +82,8 @@ public enum MediaProber {
             duration: duration, estimatedFrameCount: video.flatMap { frameCount(stream, duration: duration, rate: $0.frameRate) },
             codecName: primary.codec,
             pixelFormat: video.flatMap { _ in av_get_pix_fmt_name(AVPixelFormat(rawValue: parameters.format)).map { String(cString: $0) } },
-            bitDepth: video?.bitDepth, color: color, dolbyVision: dolbyVision,
-            fieldOrder: video != nil ? FieldOrder(parameters.field_order) : .progressive,
+            bitDepth: video?.bitDepth, color: probedFrame?.color, dolbyVision: dolbyVision,
+            fieldOrder: fieldOrder,
             chapters: try chapters(reader),
             audioTracks: streams.filter { $0.kind == .audio }.map(MediaTrack.init),
             subtitleTracks: streams.filter { $0.kind == .subtitle }.map(MediaTrack.init)
@@ -99,27 +111,94 @@ public enum MediaProber {
         return frames > 0 ? frames : nil
     }
 
-    private static func videoColor(
+    private static func videoColorAndFieldOrder(
         _ reader: ReelEngine.MediaSource,
         parameters: UnsafePointer<AVCodecParameters>,
         depth: Int,
         dolbyVision: DolbyVisionConfig?
-    ) throws -> ColorMetadata {
+    ) throws -> (color: ColorMetadata, fieldOrder: FieldOrder) {
         var color = VideoColor(codecParameters: parameters)
+        var fieldOrder = FieldOrder(parameters.pointee.field_order)
         let needsHDRStaticProbe = color.isHDR && (color.masteringDisplay == nil || color.contentLightLevel == nil)
-        if color.needsFrameProbe || needsHDRStaticProbe {
-            // In-band HDR metadata (MDCV/CLL SEI) can be absent from container headers. Probe at most one keyframe.
+        let needsFieldProbe = parameters.pointee.field_order == AV_FIELD_UNKNOWN
+            && (parameters.pointee.codec_id == AV_CODEC_ID_MPEG2VIDEO || reader.formatName == "dvdvideo")
+        if color.needsFrameProbe || needsHDRStaticProbe || needsFieldProbe {
+            // In-band HDR metadata or MPEG-2 interlaced field flags can be absent from container headers.
+            // Probe at most the first keyframe.
+            var firstKeyPackets: [Packet] = []
             for _ in 0..<128 {
                 try Task.checkCancellation()
                 guard let packet = try reader.readPacket() else { break }
-                guard packet.streamIndex == reader.videoStreamIndex, packet.isKeyframe else { continue }
-                if let inBand = FormatDescriptionBuilder.probeColor(parameters: parameters, packets: [packet]) {
-                    color = color.filling(from: inBand)
+                guard packet.streamIndex == reader.videoStreamIndex else { continue }
+                if firstKeyPackets.isEmpty, !packet.isKeyframe { continue }
+                firstKeyPackets.append(packet)
+                if firstKeyPackets.count >= 4 { break }
+            }
+            if !firstKeyPackets.isEmpty {
+                if let probed = probeFirstDecodedFrame(parameters: parameters, packets: firstKeyPackets) {
+                    color = color.filling(from: probed.color)
+                    if needsFieldProbe {
+                        fieldOrder = probed.fieldOrder
+                    }
                 }
-                break
             }
         }
-        return ColorMetadata(color, chroma: parameters.pointee.chroma_location, depth: depth, dolbyVision: dolbyVision)
+        let metadata = ColorMetadata(color, chroma: parameters.pointee.chroma_location, depth: depth, dolbyVision: dolbyVision)
+        return (metadata, fieldOrder)
+    }
+
+    private static func probeFirstDecodedFrame(
+        parameters: UnsafePointer<AVCodecParameters>,
+        packets: [Packet]
+    ) -> (color: VideoColor, fieldOrder: FieldOrder)? {
+        guard let codec = avcodec_find_decoder(parameters.pointee.codec_id),
+              let context = avcodec_alloc_context3(codec) else { return nil }
+        var ownedContext: UnsafeMutablePointer<AVCodecContext>? = context
+        defer { avcodec_free_context(&ownedContext) }
+        guard avcodec_parameters_to_context(context, parameters) >= 0 else { return nil }
+        context.pointee.thread_count = 1
+        guard avcodec_open2(context, codec, nil) >= 0 else { return nil }
+        var ownedFrame = av_frame_alloc()
+        defer { av_frame_free(&ownedFrame) }
+        guard let frame = ownedFrame else { return nil }
+
+        func extract(_ decoded: UnsafePointer<AVFrame>) -> (VideoColor, FieldOrder) {
+            let flags = decoded.pointee.flags
+            let order: FieldOrder
+            if (flags & AV_FRAME_FLAG_INTERLACED) != 0 {
+                order = (flags & AV_FRAME_FLAG_TOP_FIELD_FIRST) != 0 ? .topFirst : .bottomFirst
+            } else {
+                order = .progressive
+            }
+            return (VideoColor(frame: decoded), order)
+        }
+
+        var ownedPacket = av_packet_alloc()
+        defer { av_packet_free(&ownedPacket) }
+        guard let avPkt = ownedPacket else { return nil }
+
+        for packet in packets {
+            let bytes = packet.data
+            guard !bytes.isEmpty, av_new_packet(avPkt, Int32(bytes.count)) >= 0 else { continue }
+            defer { av_packet_unref(avPkt) }
+            bytes.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    memcpy(avPkt.pointee.data, base, bytes.count)
+                }
+            }
+            avPkt.pointee.pts = packet.rawPTS ?? reel_av_nopts()
+            avPkt.pointee.dts = packet.rawDTS ?? reel_av_nopts()
+            avPkt.pointee.flags = packet.rawFlags
+            guard avcodec_send_packet(context, avPkt) >= 0 else { continue }
+            if avcodec_receive_frame(context, frame) >= 0 {
+                return extract(frame)
+            }
+        }
+        avcodec_send_packet(context, nil)
+        if avcodec_receive_frame(context, frame) >= 0 {
+            return extract(frame)
+        }
+        return nil
     }
 
     static func pixelCrop(_ parameters: AVCodecParameters) -> PixelCrop {

@@ -20,8 +20,9 @@ extension PsychoFrameController {
         guard let mediaInfo else { throw EngineError.notOpen }
         if includeSubtitles { syncSubtitleCompositor() }
         let compositor = includeSubtitles ? subtitleCompositor : nil
+        let source = activeSource ?? .file(mediaInfo.url)
         let image = try await PsychoFrameTools.captureFrame(
-            from: .file(mediaInfo.url), at: time, displayPolicy: viewportDisplayPolicy, colorOverride: colorOverride
+            from: source, at: time, displayPolicy: viewportDisplayPolicy, colorOverride: colorOverride
         )
         return try await compositor?.composite(image, at: time) ?? image
     }

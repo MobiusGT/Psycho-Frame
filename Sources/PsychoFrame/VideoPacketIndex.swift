@@ -164,20 +164,8 @@ public enum VideoPacketIndexer {
     /// Performs a zero-decode `libavformat` packet scan over the primary video stream.
     @concurrent
     public static func index(_ source: MediaSource) async throws -> VideoPacketIndex {
-        let interrupt = ReadInterrupt()
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            do {
-                let reader = try ReelEngine.MediaSource(url: source.url, interrupt: interrupt, trackLog: false)
-                let result = try scan(reader)
-                try Task.checkCancellation()
-                return result
-            } catch {
-                try Task.checkCancellation()
-                throw error
-            }
-        } onCancel: {
-            interrupt.abort()
+        try await PsychoFrameTools.withReader(source) { reader in
+            try scan(reader)
         }
     }
 

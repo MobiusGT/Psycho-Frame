@@ -1,4 +1,5 @@
 import CReelDeps
+import Foundation
 
 /// Licensing and dependency flavor used to compile the vendored FFmpeg stack.
 public enum PsychoFrameBuildFlavor: String, Sendable, Hashable, CaseIterable {
@@ -36,6 +37,9 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
 
     /// Shorthand alias for `.inMemoryLibassHotReload`.
     public static let liveASSOverride: PsychoFrameCapability = .inMemoryLibassHotReload
+
+    /// Shorthand alias for `.videoTSCatalog` (`VIDEO_TS` DVD cataloging, playback, and export).
+    public static let videoTSDVD: PsychoFrameCapability = .videoTSCatalog
 
     /// True when this capability requires the GPL build flavor.
     public var requiresGPLFlavor: Bool {
@@ -100,6 +104,9 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
     /// Target SDR reference white luminance (in nits, default 203 nits / 1.0 EDR headroom) for
     /// subtitle overlays rendered over HDR10 (PQ) and HLG video.
     public let subtitleReferenceWhiteNits: Double
+    /// Optional explicit path to a user-installed `libdvdcss` dynamic library for encrypted DVDs.
+    /// Psycho Frame never bundles or downloads `libdvdcss`; when `nil`, standard macOS paths are checked.
+    public let dvdCSSLibraryPath: URL?
 
     public init(
         enabledCapabilities: Set<PsychoFrameCapability> = [],
@@ -115,7 +122,8 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         gopRingBufferMaxBytes: Int = PsychoFrameConfiguration.defaultGOPRingBufferMaxBytes,
         viewportDisplayPolicy: ViewportDisplayPolicy = .default,
         deinterlaceMode: DeinterlaceMode = .off,
-        subtitleReferenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits
+        subtitleReferenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits,
+        dvdCSSLibraryPath: URL? = nil
     ) {
         let raw = decoderPolicy == .forceSoftwareRaw || enabledCapabilities.contains(.rawInterlacedSoftwareDecode)
         self.enabledCapabilities = raw ? enabledCapabilities.union([.rawInterlacedSoftwareDecode]) : enabledCapabilities
@@ -135,6 +143,7 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         self.subtitleReferenceWhiteNits = subtitleReferenceWhiteNits.isFinite
             ? min(400.0, max(80.0, subtitleReferenceWhiteNits))
             : fallbackNits
+        self.dvdCSSLibraryPath = dvdCSSLibraryPath
     }
 
     /// Default configuration with every bespoke feature disabled and system media controls isolated.

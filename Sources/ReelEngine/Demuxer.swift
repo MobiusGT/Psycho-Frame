@@ -46,6 +46,18 @@ extension MediaTime {
     }
 }
 
+/// Explicit FFmpeg input format and AVDictionary options for demuxers that cannot be auto-probed
+/// (for example `dvdvideo` with `title`, `angle`, `preindex`, `trim`, and chapter bounds).
+package struct InputFormatOptions: Sendable, Hashable {
+    package let formatName: String
+    package let options: [String: String]
+
+    package init(formatName: String, options: [String: String] = [:]) {
+        self.formatName = formatName
+        self.options = options
+    }
+}
+
 /// Synchronous access to one opened file: `AVFormatContext`, stream selection, packet reads and
 /// seeks. Not thread-safe: one owner at a time (the opener, then the demuxer thread).
 public final class MediaSource {
@@ -73,16 +85,30 @@ public final class MediaSource {
 
     /// - Parameter preferredVideoStream: the video stream to select (Ctrl+Cmd+V), when it exists.
     /// - Parameter interrupt: makes blocking FFmpeg calls give up (section 7.10).
-    public init(url: URL, preferredVideoStream: Int? = nil, interrupt: ReadInterrupt? = nil, trackLog: Bool = true) throws {
+    public convenience init(url: URL, preferredVideoStream: Int? = nil, interrupt: ReadInterrupt? = nil, trackLog: Bool = true) throws {
+        try self.init(url: url, preferredVideoStream: preferredVideoStream, interrupt: interrupt, trackLog: trackLog, inputFormat: nil)
+    }
+
+    package init(
+        url: URL,
+        preferredVideoStream: Int? = nil,
+        interrupt: ReadInterrupt? = nil,
+        trackLog: Bool = true,
+        inputFormat: InputFormatOptions?
+    ) throws {
         self.url = url
         self.interrupt = interrupt
-        var context = try MediaSource.openContext(url: url, limited: true, interrupt: interrupt, trackLog: trackLog)
+        var context = try MediaSource.openContext(
+            url: url, limited: true, interrupt: interrupt, trackLog: trackLog, inputFormat: inputFormat
+        )
         if !MediaSource.hasParameters(context) {
             // A stream still lacks parameters: retry once with FFmpeg's default probing.
             var limitedContext: UnsafeMutablePointer<AVFormatContext>? = context
             if trackLog { reopenErrors = FFmpegLogTap.untrack(Int(bitPattern: context)) }
             avformat_close_input(&limitedContext)
-            context = try MediaSource.openContext(url: url, limited: false, interrupt: interrupt, trackLog: trackLog)
+            context = try MediaSource.openContext(
+                url: url, limited: false, interrupt: interrupt, trackLog: trackLog, inputFormat: inputFormat
+            )
         }
         self.context = context
         logKey = trackLog ? Int(bitPattern: context) : nil
@@ -108,12 +134,30 @@ public final class MediaSource {
         avformat_close_input(&context)
     }
 
-    private static func openContext(url: URL, limited: Bool, interrupt: ReadInterrupt?, trackLog: Bool) throws -> UnsafeMutablePointer<AVFormatContext> {
+    private static func openContext(
+        url: URL,
+        limited: Bool,
+        interrupt: ReadInterrupt?,
+        trackLog: Bool,
+        inputFormat: InputFormatOptions? = nil
+    ) throws -> UnsafeMutablePointer<AVFormatContext> {
         var options: OpaquePointer?
         defer { av_dict_free(&options) }
         if limited {
             av_dict_set(&options, "probesize", String(probeSize), 0)
             av_dict_set(&options, "analyzeduration", String(analyzeDurationMicroseconds), 0)
+        }
+        let forcedFormat: UnsafePointer<AVInputFormat>?
+        if let inputFormat {
+            guard let found = av_find_input_format(inputFormat.formatName) else {
+                throw EngineError.openFailed("Input format '\(inputFormat.formatName)' is not available")
+            }
+            forcedFormat = found
+            for (key, value) in inputFormat.options.sorted(by: { $0.key < $1.key }) {
+                av_dict_set(&options, key, value, 0)
+            }
+        } else {
+            forcedFormat = nil
         }
         guard let allocated = avformat_alloc_context() else {
             throw EngineError.io(FFmpegError(code: reel_averror(ENOMEM), operation: "avformat_alloc_context").description)
@@ -125,10 +169,13 @@ public final class MediaSource {
         // avformat_open_input frees a caller-allocated context when it fails.
         var context: UnsafeMutablePointer<AVFormatContext>? = allocated
         let path = url.path(percentEncoded: false)
-        let status = avformat_open_input(&context, path, nil, &options)
+        let status = avformat_open_input(&context, path, forcedFormat, &options)
         guard status >= 0, let context else {
             if trackLog { FFmpegLogTap.untrack(key) }
-            throw MediaSource.openError(code: status, operation: "avformat_open_input", url: url, interrupt: interrupt)
+            throw MediaSource.openError(
+                code: status, operation: "avformat_open_input", url: url,
+                interrupt: interrupt, format: inputFormat?.formatName, forcedFormat: inputFormat != nil
+            )
         }
         let infoStatus = avformat_find_stream_info(context, nil)
         if infoStatus < 0 {
@@ -136,7 +183,10 @@ public final class MediaSource {
             let format = MediaSource.formatName(context)
             var failed: UnsafeMutablePointer<AVFormatContext>? = context
             avformat_close_input(&failed)
-            throw MediaSource.openError(code: infoStatus, operation: "avformat_find_stream_info", url: url, interrupt: interrupt, format: format)
+            throw MediaSource.openError(
+                code: infoStatus, operation: "avformat_find_stream_info", url: url,
+                interrupt: interrupt, format: format, forcedFormat: inputFormat != nil
+            )
         }
         if let name = context.pointee.iformat?.pointee.name, String(cString: name).contains("matroska"), context.pointee.pb != nil {
             // Matroska parses Cues on the first seek; a seek to the start fills the index at open.
@@ -155,11 +205,19 @@ public final class MediaSource {
     /// Classifies a failed open: a read error is `.io`, an interrupted deadline is `.io("timed
     /// out")`, bytes no demuxer recognises are `.notMedia`, and a recognised container that fails
     /// (no index, end of file in the header) is `.cutShort`.
-    static func openError(code: Int32, operation: String, url: URL, interrupt: ReadInterrupt?, format: String? = nil) -> EngineError {
+    static func openError(
+        code: Int32,
+        operation: String,
+        url: URL,
+        interrupt: ReadInterrupt?,
+        format: String? = nil,
+        forcedFormat: Bool = false
+    ) -> EngineError {
         let error = FFmpegError(code: code, operation: operation)
         if interrupt?.timedOut == true { return .io("timed out (\(operation))") }
         if error.isInterrupted { return .io("stopped (\(operation))") }
         if error.isReadError { return .io(error.description) }
+        if forcedFormat { return .openFailed(error.description) }
         let probe = contentProbe(url)
         let size = fileSizeDescription(url)
         guard probe.score > confidentProbeScore, let name = format ?? probe.name else {
@@ -353,7 +411,8 @@ public final class MediaSource {
         guard let context else { throw EngineError.notOpen }
         let index = videoStreamIndex ?? audioStreamIndex ?? 0
         guard let stream = stream(index) else { throw EngineError.noPlayableStream }
-        let timestamp = keyframe.ffmpegValue(timeBase: stream.pointee.time_base)
+        let rawTimestamp = keyframe.ffmpegValue(timeBase: stream.pointee.time_base)
+        let timestamp = formatName == "dvdvideo" ? max(0, rawTimestamp) : rawTimestamp
         if isRawVideoStream {
             // No times and no index: frame times are counted from the first byte, so every seek
             // reads again from there.
@@ -364,6 +423,7 @@ public final class MediaSource {
         if avformat_seek_file(context, Int32(index), Int64.min, timestamp, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 { return }
         // Some demuxers reject the bounded form; fall back to the plain backward seek.
         if av_seek_frame(context, Int32(index), timestamp, AVSEEK_FLAG_BACKWARD) >= 0 { return }
+        if formatName == "dvdvideo", timestamp > 0, av_seek_frame(context, Int32(index), 0, AVSEEK_FLAG_BACKWARD) >= 0 { return }
         // No index and no generic seeking (flv without keyframe metadata): read again from the
         // first byte. Correct, only slower.
         try FFmpegError.check(avformat_seek_file(context, -1, Int64.min, 0, 0, AVSEEK_FLAG_BYTE), "seek to the start of \(url.lastPathComponent)")
@@ -621,19 +681,35 @@ public final class Demuxer: Sendable {
     /// Failures are classified (section 7.10): `.notMedia` when no demuxer recognises the bytes,
     /// `.cutShort` when a container header is followed by the end of the file before any video
     /// keyframe, `.io` for read errors and a deadline passed on `interrupt`.
-    public init(
+    public convenience init(
         url: URL,
         limits: PacketStore.Limits = .standard,
         preferredVideoStream: Int? = nil,
         interrupt: ReadInterrupt? = nil,
         volumeCheck: (@Sendable (URL) -> String?)? = nil
     ) throws {
+        try self.init(
+            url: url, limits: limits, preferredVideoStream: preferredVideoStream,
+            interrupt: interrupt, volumeCheck: volumeCheck, inputFormat: nil
+        )
+    }
+
+    package init(
+        url: URL,
+        limits: PacketStore.Limits = .standard,
+        preferredVideoStream: Int? = nil,
+        interrupt: ReadInterrupt? = nil,
+        volumeCheck: (@Sendable (URL) -> String?)? = nil,
+        inputFormat: InputFormatOptions?
+    ) throws {
         let interrupt = interrupt ?? ReadInterrupt()
-        let source = try MediaSource(url: url, preferredVideoStream: preferredVideoStream, interrupt: interrupt)
+        let source = try MediaSource(
+            url: url, preferredVideoStream: preferredVideoStream, interrupt: interrupt, inputFormat: inputFormat
+        )
         self.url = url
         self.interrupt = interrupt
         self.volumeCheck = volumeCheck ?? { MountedVolumes.missingVolume(of: $0) }
-        if source.probeScore <= MediaSource.confidentProbeScore {
+        if inputFormat == nil, source.probeScore <= MediaSource.confidentProbeScore {
             // An extension match on bytes no demuxer recognises (text, random data, zeros).
             throw EngineError.notMedia("\(source.formatName) was only a guess (probe score \(source.probeScore) of 100)")
         }

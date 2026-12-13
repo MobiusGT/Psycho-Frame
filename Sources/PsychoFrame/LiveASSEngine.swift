@@ -1192,8 +1192,11 @@ enum ContainerSubtitleLoader {
     /// Extracts embedded font attachments (`AVMEDIA_TYPE_ATTACHMENT`) from an MKV/container purely
     /// in memory without touching disk.
     @concurrent
-    static func extractEmbeddedFonts(from url: URL) async throws -> [(name: String, data: Data)] {
-        try await PsychoFrameTools.withReader(.file(url)) { reader in
+    static func extractEmbeddedFonts(
+        from source: MediaSource,
+        dvdCSSLibraryPath: URL? = nil
+    ) async throws -> [(name: String, data: Data)] {
+        try await PsychoFrameTools.withReader(source, dvdCSSLibraryPath: dvdCSSLibraryPath) { reader in
             var fonts: [(name: String, data: Data)] = []
             for index in 0..<reader.streamCount {
                 try Task.checkCancellation()
@@ -1241,14 +1244,15 @@ enum ContainerSubtitleLoader {
     /// `AVFormatContext` and `SubtitleDecoder` (zero global state, zero disk writes).
     @concurrent
     static func loadEmbeddedTrack(
-        from url: URL,
+        from source: MediaSource,
         streamIndex: Int,
         format: SubtitleFormat,
         title: String?,
         language: String?,
-        videoOrigin: MediaTime
+        videoOrigin: MediaTime,
+        dvdCSSLibraryPath: URL? = nil
     ) async throws -> LoadedEmbeddedSubtitlePayload {
-        try await PsychoFrameTools.withReader(.file(url)) { reader in
+        try await PsychoFrameTools.withReader(source, dvdCSSLibraryPath: dvdCSSLibraryPath) { reader in
             guard let stream = reader.stream(streamIndex),
                   let codecpar = stream.pointee.codecpar,
                   codecpar.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE else {
@@ -1261,7 +1265,7 @@ enum ContainerSubtitleLoader {
                 parameters: codecpar,
                 streamIndex: streamIndex,
                 timeBase: Rational(stream.pointee.time_base.num, stream.pointee.time_base.den),
-                fileName: url.lastPathComponent,
+                fileName: source.displayFileName,
                 title: title,
                 language: language
             )

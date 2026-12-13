@@ -342,7 +342,8 @@ extension PsychoFrameController {
             }
         }
         let request = GOPWindowDecoder.Request(
-            url: info.url,
+            source: activeSource ?? .file(info.url),
+            dvdCSSLibraryPath: configuration.dvdCSSLibraryPath,
             videoStreamIndex: videoStreamIndex,
             demuxer: demuxer,
             format: format,

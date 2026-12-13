@@ -468,10 +468,15 @@ public actor PlaybackEngine: PlayerEngine {
 
     @discardableResult
     public func open(_ url: URL) async throws -> MediaInfo {
-        try await open(url, preferredVideoStream: nil)
+        try await open(url, preferredVideoStream: nil, inputFormat: nil)
     }
 
-    private func open(_ url: URL, preferredVideoStream: Int?) async throws -> MediaInfo {
+    @discardableResult
+    package func open(_ url: URL, inputFormat: InputFormatOptions?) async throws -> MediaInfo {
+        try await open(url, preferredVideoStream: nil, inputFormat: inputFormat)
+    }
+
+    private func open(_ url: URL, preferredVideoStream: Int?, inputFormat: InputFormatOptions? = nil) async throws -> MediaInfo {
         guard !closed else { throw EngineError.notOpen }
         if session != nil { await closeSession() }
         setState(.opening)
@@ -483,7 +488,7 @@ public actor PlaybackEngine: PlayerEngine {
         let demuxer: Demuxer
         let external: [SubtitleTrack]
         do {
-            (demuxer, external) = try await openDemuxer(url, preferredVideoStream: preferredVideoStream)
+            (demuxer, external) = try await openDemuxer(url, preferredVideoStream: preferredVideoStream, inputFormat: inputFormat)
         } catch {
             try fail(error, url: url)
         }
@@ -549,9 +554,9 @@ public actor PlaybackEngine: PlayerEngine {
     /// Opens the demuxer off the actor with the open watchdog (section 7.10): reads past the
     /// deadline are interrupted, and a call that blocks somewhere else is abandoned a second
     /// later. Either way the open fails with `.io("timed out")`.
-    private func openDemuxer(_ url: URL, preferredVideoStream: Int?) async throws -> (Demuxer, [SubtitleTrack]) {
+    private func openDemuxer(_ url: URL, preferredVideoStream: Int?, inputFormat: InputFormatOptions? = nil) async throws -> (Demuxer, [SubtitleTrack]) {
         let limits = configuration.storeLimits
-        let discovers = configuration.discoversExternalSubtitles
+        let discovers = configuration.discoversExternalSubtitles && inputFormat == nil
         let timeout = configuration.openTimeout
         let delay = openDelayForTesting
         let volumeCheck = self.volumeCheck
@@ -566,7 +571,8 @@ public actor PlaybackEngine: PlayerEngine {
                 }
             }
             let demuxer = try Demuxer(
-                url: url, limits: limits, preferredVideoStream: preferredVideoStream, interrupt: interrupt, volumeCheck: volumeCheck
+                url: url, limits: limits, preferredVideoStream: preferredVideoStream,
+                interrupt: interrupt, volumeCheck: volumeCheck, inputFormat: inputFormat
             )
             // From now on only `stop()` interrupts its reads.
             interrupt.setDeadline(after: nil)
