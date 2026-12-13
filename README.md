@@ -40,6 +40,7 @@ For the `v0.1.0` release, add the package and product to your `Package.swift` ma
 ```
 
 Release tags pin a checksummed XCFramework. On the main branch, run `scripts/deps.sh` and then `scripts/package-xcframework.sh` to build it locally. See [Releasing](docs/RELEASING.md) and [Upstream sync](docs/UPSTREAM_SYNC.md).
+See the [host integration guide](docs/INTEGRATION.md) for SwiftUI playback, subtitle QC and raw frame inspection.
 
 ## Verification harness
 

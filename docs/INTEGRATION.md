@@ -1,0 +1,294 @@
+# Embedding Psycho Frame
+
+## Quick start
+
+Use Swift 6.4+ in Swift 6 mode on macOS 27+ (Apple Silicon). Once the v0.1.0 tag is published, add these entries to the host's SwiftPM manifest. For a local checkout, follow the [installation notes](../README.md).
+
+```swift
+// Package dependencies
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.1.0")
+
+// Host target dependencies
+.product(name: "PsychoFrame", package: "Psycho-Frame")
+```
+
+Mount one `EmbeddedPlayer(url:)` per document with a local file URL. This example assumes the view's lifetime matches the window's. System media controls and Picture-in-Picture stay off by default.
+
+```swift
+import SwiftUI
+import CoreMedia
+import PsychoFrame
+
+struct EmbeddedPlayer: View {
+    let url: URL
+    @State private var controller = PsychoFrameController(configuration: PsychoFrameConfiguration())
+    @State private var problem: String?
+
+    var body: some View {
+        @Bindable var player = controller
+        VStack {
+            PsychoFrameViewport(controller: controller, onVideoRectChange: nil)
+            if let duration = controller.durationSeconds {
+                Scrubber(clock: controller.clock, duration: duration) { seconds, exact in
+                    controller.seekCoalesced(
+                        to: CMTime(seconds: seconds, preferredTimescale: 1_000_000), exact: exact)
+                }
+            }
+            HStack {
+                Button("Play") { Task { await controller.play() } }
+                Button("Pause") { Task { await controller.pause() } }
+                Button("+5 s") { run { try await controller.seek(bySeconds: 5) } }
+                Button("Next keyframe") { run { try await controller.seekToKeyframe(direction: .forward) } }
+                Slider(value: $player.volume, in: 0...1)
+                Toggle("Mute", isOn: $player.isMuted)
+            }
+            .disabled(controller.mediaInfo == nil)
+            if let problem { Text(problem) }
+        }
+        .task(id: url) {
+            problem = nil
+            do { try await controller.open(.file(url)) }
+            catch is CancellationError { return }
+            catch { problem = error.localizedDescription }
+        }
+        .onDisappear { Task { await controller.teardown() } }
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        Task {
+            problem = nil
+            do { try await action() }
+            catch is CancellationError { return }
+            catch { problem = error.localizedDescription }
+        }
+    }
+}
+
+private struct Scrubber: View {
+    let clock: PlaybackClock
+    let duration: Double
+    let seek: (Double, Bool) -> Void
+    @State private var seconds = 0.0
+    @State private var dragging = false
+
+    var body: some View {
+        HStack {
+            Text(seconds, format: .number.precision(.fractionLength(3))).monospacedDigit()
+            Slider(value: Binding(get: { seconds }, set: {
+                seconds = $0
+                seek($0, !dragging)
+            }), in: 0...duration, onEditingChanged: { editing in
+                dragging = editing
+                if !editing { seek(seconds, true) }
+            })
+        }
+        .task(id: ObjectIdentifier(clock)) {
+            for await time in clock.times(every: .milliseconds(33)) where !dragging {
+                seconds = min(duration, max(0, time.seconds))
+            }
+        }
+    }
+}
+```
+
+Use fast previews during a drag and commit an exact seek on release. Keyframe jumps fall back to the container index without `.packetIndex`.
+
+## Opt-in capabilities
+
+`PsychoFrameConfiguration.enabledCapabilities` starts empty. Each `PsychoFrameCapability` below adds no work when omitted unless another setting enables the same path. Stateless tools run only when called.
+
+| Case | Enables | When omitted |
+| --- | --- | --- |
+| `.packetIndex` | Demux-only packet and keyframe lookup | No controller index scan |
+| `.gopRingBuffer` | Bounded decoded neighborhood and cached steps | No cache or pressure monitor unless tapping |
+| `.zeroCopyYCbCrFrameTap` | Native snapshots via the same ring | No separate tap work. Ring alone also provides snapshots |
+| `.rawInterlacedSoftwareDecode` | Field-preserving software decode | Automatic decoder unless `.forceSoftwareRaw` |
+| `.inMemoryLibassHotReload` | Two live ASS slots and custom fonts | No live scripts or custom font registration |
+| `.subtitleBoundingRects` | Rendered region bounds | No bounds collection |
+| `.boundedRangePlayback` | A-B playback, looping and pre-roll | No range observer |
+| `.frameStepAudioBurst` | Short audio preview on step | No burst decoding |
+| `.sourceSwap` | Source replacement with position preservation | No swap probe |
+| `.clockSync` | Leader-driven follower sync | No drift checks |
+| `.offClockFrameCapture` | Controller stills with optional subtitles | No capture reader |
+| `.externalAudioSync` | Offset external soundtrack | No external reader |
+| `.videoTSCatalog` | GPL DVD title playback on the controller | No controller DVD session |
+| `.pipelineTelemetry` | Live pipeline diagnostics | No pipeline statistics |
+| `.frameTelemetry` | Detailed per-frame reporting and handler | No handler. Raw taps still carry frame details |
+| `.exactPTSAudioPeaks` | Active-track waveform with timing | No background peak extraction |
+| `.backgroundKeyframeThumbnailStrip` | Controller thumbnail stream | No thumbnail job |
+| `.headlessLumaFrameChecksum` | Declares checksum intent only | No automatic hashing either way. Call `frame.lumaChecksum()` explicitly |
+
+## Multi Lock-on System | Subtitle authoring and fansub QC
+
+Run the recipe fragments in throwing async main-actor code. Supply the movie and font URLs and the contents of two `.ass` files as strings. Register fonts once, replace only the edited slot, then switch without reparsing.
+
+```swift
+let controller = PsychoFrameController(configuration: PsychoFrameConfiguration(
+    enabledCapabilities: [.inMemoryLibassHotReload, .subtitleBoundingRects,
+        .boundedRangePlayback, .frameStepAudioBurst, .packetIndex, .gopRingBuffer,
+        .exactPTSAudioPeaks, .offClockFrameCapture],
+    frameStepAudioBurstDuration: .milliseconds(60),
+    viewportDisplayPolicy: .init(cropMode: .mkvPixelCrop, aspectMode: .displayDAR)))
+try await controller.open(.file(movie))
+let info = try await PsychoFrameTools.probe(.file(movie))
+try await controller.registerFonts([.fileURL(font)])
+try await controller.setLiveASSOverride(draft, slot: .primary)
+try await controller.setLiveASSOverride(revision, slot: .secondary)
+await controller.setActiveLiveASSSlot(.secondary) // Use .primary for A.
+if let track = info.subtitleTracks.first {
+    try await controller.selectSubtitleTrack(track.streamIndex)
+    await controller.setSubtitleVisibility(embedded: true, liveOverride: false)
+}
+await controller.setSubtitleVisibility(embedded: false, liveOverride: true)
+```
+
+For collision checks, call `await controller.setSubtitleVisibility(embedded: true, liveOverride: true)`. Draw in a viewport overlay using local points, origin at top left. The viewport applies MKV `PixelCrop*` insets (`info.pixelCrop`) and display aspect before zoom and pan. Don't crop again.
+
+```swift
+let overlay = GeometryReader { proxy in
+    let size = proxy.size
+    if let geometry = controller.viewportGeometry {
+        let picture = controller.videoContentRect(in: size)
+        let safe = picture.insetBy(dx: picture.width * 0.1, dy: picture.height * 0.1)
+        let boxes = controller.renderedSubtitleRects.map { geometry.viewRect(for: $0, in: size) }
+        Path(safe).stroke(.yellow)
+        ForEach(boxes.indices, id: \.self) { i in
+            let overlap = boxes.indices.contains { j in i != j && boxes[i].intersects(boxes[j]) }
+            Path(boxes[i]).stroke(overlap || !safe.contains(boxes[i]) ? Color.red : Color.green)
+        }
+    }
+}.allowsHitTesting(false)
+```
+
+Apply `.overlay { overlay }` to the viewport. Red marks overlaps or unsafe bounds. The 10% inset is a host choice. The viewport's `onVideoRectChange` callback also reports the transformed `videoContentRect`.
+
+For dual audio, bind the picker to `info.audioTracks` and pass the selected stream index. Observe `controller.audioPeaks?.buckets` for the refreshed waveform after each switch.
+
+```swift
+if let alternate = info.audioTracks.dropFirst().first {
+    try await controller.selectAudioTrack(alternate.streamIndex)
+}
+try await controller.playRange(PlaybackRange(startMs: 5000, endMs: 8000),
+                               preRoll: .milliseconds(500), loop: true)
+func stopLoopAndStep() async throws {
+    controller.cancelActiveRange()
+    await controller.pause()
+    _ = try await controller.stepFrame(by: 1)
+}
+let still = try await controller.captureFrame(atMs: 6000, includeSubtitles: true)
+```
+
+Each pass starts at 4.5 s with an exclusive 8 s boundary. An unmuted step previews about 60 ms of active audio. The still uses the visible subtitle layers without moving the clock.
+
+## Variable Phase Shift | Raw fields, telecine and DVD inspection
+
+`.forceSoftwareRaw` enables raw decode and enforces `deinterlaceMode` of `.off`. Use 1.0 through 4.0 for 100% to 400% of the aspect-fitted picture. Pan is clamped in points. For physical 1:1 at 100%, size the unzoomed viewport to the coded dimensions divided by the display scale.
+
+```swift
+let config = PsychoFrameConfiguration(
+    enabledCapabilities: [.gopRingBuffer, .zeroCopyYCbCrFrameTap,
+        .frameTelemetry, .videoTSCatalog, .externalAudioSync, .clockSync],
+    decoderPolicy: .forceSoftwareRaw,
+    viewportDisplayPolicy: .init(cropMode: .rawCoded, aspectMode: .storagePAR,
+                                 scalingFilter: .nearest),
+    dvdCSSLibraryPath: cssURL)
+let controller = PsychoFrameController(configuration: config)
+try await controller.open(.file(movie))
+controller.viewportTransform = ViewportTransform(zoom: 4, pan: CGPoint(x: 32, y: 0))
+await controller.pause()
+if let frame = try await controller.stepFrame(by: -1) {
+    print(frame.metadata.interlaced, frame.metadata.repeatPict as Any)
+}
+func preview601(_ enabled: Bool) {
+    controller.colorOverride = enabled ? ColorOverride(matrix: .bt601) : nil
+}
+```
+
+Step by `1` to advance. For file-based VFR work, add `.packetIndex` for indexed frame targets. The `<5 ms` target applies to cached GOP hits. Refills can require decoding. Inspect successive frames for cadence and keep an unknown `repeatPict` distinct from zero.
+
+### Zero-copy Metal planes
+
+For 8-bit NV12, create a `CVMetalTextureCache` once per device. Pass the stepped `TappedVideoFrame` or a snapshot from `await controller.currentFrameSnapshot()`. Keep both returned wrappers alive through GPU completion. Other layouts need matching plane formats.
+
+```swift
+import CoreVideo
+import Metal
+
+func bindNV12(_ frame: TappedVideoFrame, cache: CVMetalTextureCache,
+              encoder: any MTLRenderCommandEncoder) -> [CVMetalTexture]? {
+    guard frame.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+          frame.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else { return nil }
+    return frame.pixelBuffer.withUnsafeBuffer { buffer in
+        var planes = [CVMetalTexture]()
+        for (i, format) in [MTLPixelFormat.r8Unorm, .rg8Unorm].enumerated() {
+            var ref: CVMetalTexture?
+            let status = CVMetalTextureCacheCreateTextureFromImage(
+                nil, cache, buffer, nil, format, CVPixelBufferGetWidthOfPlane(buffer, i),
+                CVPixelBufferGetHeightOfPlane(buffer, i), i, &ref)
+            guard status == kCVReturnSuccess, let ref,
+                  let texture = CVMetalTextureGetTexture(ref) else { return nil }
+            encoder.setFragmentTexture(texture, index: i)
+            planes.append(ref)
+        }
+        return planes
+    }
+}
+```
+
+### VIDEO_TS and comparison
+
+Use the catalog's one-based title number. Here `folder` points to the DVD folder, `cssURL` is an optional library URL, and `output` is a new MKV file. Run export on the user's export action.
+
+```swift
+if config.isEnabled(.videoTSCatalog) {
+    let disc = try await PsychoFrameTools.catalogDVD(at: folder, dvdCSSLibraryPath: cssURL)
+    if let title = disc.titles.first(where: { !$0.isStub }) {
+        try await controller.open(.dvdTitle(folderURL: folder, titleIndex: title.titleIndex, angle: 1))
+        await controller.play()
+        try await PsychoFrameTools.exportDVDTitleLossless(
+            from: folder, titleIndex: title.titleIndex, angle: 1, to: output,
+            dvdCSSLibraryPath: cssURL)
+    }
+}
+```
+
+The side-by-side comparison methods in [PlaybackComparison.swift](../Sources/PsychoFrame/PlaybackComparison.swift) extend `PsychoFrameController`. Retain both controllers and mount one viewport per side in an `HStack`. Drive transport on the leader. A positive audio offset delays the soundtrack.
+
+```swift
+try await controller.attachExternalAudio(
+    ExternalAudioSource(url: audioURL, offsetPTS: RationalTime(milliseconds: 80)))
+let follower = PsychoFrameController(configuration: PsychoFrameConfiguration(audioOutputEnabled: false))
+try await follower.open(.file(reference))
+controller.attachFollower(follower)
+await controller.play()
+func closeComparison() async throws {
+    controller.detachFollower(follower)
+    await follower.teardown()
+    try await controller.attachExternalAudio(nil)
+}
+```
+
+## Off-clock utilities
+
+Call these static `PsychoFrameTools` methods independently of a controller. Use `try await` except for the thumbnail stream.
+
+| Method | Result |
+| --- | --- |
+| `probe(_:)` | Track IDs, timing, color and crop metadata |
+| `indexVideoPackets(_:)` | Packet and keyframe index without decoding |
+| `captureFrame(from:at:displayPolicy:colorOverride:)` | Video-only still at a `RationalTime` |
+| `extractWaveformPeaks(from:trackIndex:bucketCount:)` | Min, max and RMS buckets with track timing |
+| `generateThumbnailStrip(from:count:maxDimension:)` | Pull keyframes with `for try await` |
+| `exportLosslessClip(from:range:to:progress:)` | Packet copy with possible keyframe lead-in |
+| `catalogDVD(at:dvdCSSLibraryPath:)` | DVD titles, angles, chapters and tracks |
+| `exportDVDTitleLossless(from:titleIndex:angle:chapterRange:to:dvdCSSLibraryPath:progress:)` | Stream copy of one title or chapter range |
+
+Cancel the owning task and handle `CancellationError`. Reader jobs interrupt blocking reads. Breaking thumbnail iteration stops further requests. DVD cataloging checks cancellation on entry and can finish an in-progress scan.
+
+## Integration rules of thumb
+
+- Observe `PlaybackClock` only in a timecode or scrubber leaf to keep ticks out of parent and viewport redraws.
+- Await `controller.teardown()` on document or window close. Moving a viewport alone keeps playback alive.
+- Set `audioOutputEnabled: false` in headless tests.
+- Pass a user-installed `libdvdcss` URL via `dvdCSSLibraryPath` on the configuration and DVD tools. `nil` checks standard paths. The library is never bundled or downloaded.
+- Check `PsychoFrame.buildFlavor` before offering DVD tools. `.gpl` supports them and `.lgpl` omits them. For playback also check `config.isEnabled(.videoTSCatalog)`.
