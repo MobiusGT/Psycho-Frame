@@ -88,6 +88,7 @@ public struct MediaProbeResult: Sendable, Hashable {
     public let pixelFormat: String?
     public let bitDepth: Int?
     public let color: ColorMetadata?
+    public let dolbyVision: DolbyVisionConfig?
     public let fieldOrder: FieldOrder
     public let chapters: [MediaChapter]
     public let audioTracks: [MediaTrack]
@@ -96,5 +97,17 @@ public struct MediaProbeResult: Sendable, Hashable {
     /// True when the probed video stream reports an interlaced field order.
     public var isSourceInterlaced: Bool {
         fieldOrder != .progressive
+    }
+
+    /// Classified dynamic range (SDR, HDR10 PQ, HLG, or Dolby Vision).
+    public var dynamicRange: DynamicRange {
+        if let color { return color.dynamicRange }
+        if let dolbyVision { return .dolbyVision(dolbyVision) }
+        return .sdr
+    }
+
+    /// Fallback base layer when Dolby Vision metadata is present (e.g. Profile 8.1 -> `.hdr10`, 8.4 -> `.hlg`).
+    public var dolbyVisionFallbackBase: DolbyVisionBase? {
+        dolbyVision.map(DolbyVisionPolicy.base(for:))
     }
 }

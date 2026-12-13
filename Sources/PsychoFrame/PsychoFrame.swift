@@ -15,6 +15,7 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     case zeroCopyYCbCrFrameTap
     case rawInterlacedSoftwareDecode
     case inMemoryLibassHotReload
+    case subtitleBoundingRects
     case boundedRangePlayback
     case frameStepAudioBurst
     case sourceSwap
@@ -32,6 +33,9 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     public static let frameTap: PsychoFrameCapability = .zeroCopyYCbCrFrameTap
 
     public static let audioPeakTap: PsychoFrameCapability = .exactPTSAudioPeaks
+
+    /// Shorthand alias for `.inMemoryLibassHotReload`.
+    public static let liveASSOverride: PsychoFrameCapability = .inMemoryLibassHotReload
 
     /// True when this capability requires the GPL build flavor.
     public var requiresGPLFlavor: Bool {
@@ -71,6 +75,8 @@ public enum DeinterlaceMode: String, Sendable, Hashable, CaseIterable {
 public struct PsychoFrameConfiguration: Sendable, Hashable {
     public static let defaultGOPRingBufferMaxFrames = 24
     public static let defaultGOPRingBufferMaxBytes = 512 * 1024 * 1024
+    /// Default BT.2408 SDR reference white luminance in nits for subtitles over HDR10/HLG video.
+    public static let defaultSubtitleReferenceWhiteNits: Double = 203.0
 
     public let enabledCapabilities: Set<PsychoFrameCapability>
     public let decoderPolicy: DecoderPolicy
@@ -91,6 +97,9 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
     public let viewportDisplayPolicy: ViewportDisplayPolicy
     /// Initial deinterlace mode (defaults to `.off`; `.forceSoftwareRaw` always enforces `.off`).
     public let deinterlaceMode: DeinterlaceMode
+    /// Target SDR reference white luminance (in nits, default 203 nits / 1.0 EDR headroom) for
+    /// subtitle overlays rendered over HDR10 (PQ) and HLG video.
+    public let subtitleReferenceWhiteNits: Double
 
     public init(
         enabledCapabilities: Set<PsychoFrameCapability> = [],
@@ -105,7 +114,8 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         gopRingBufferMaxFrames: Int = PsychoFrameConfiguration.defaultGOPRingBufferMaxFrames,
         gopRingBufferMaxBytes: Int = PsychoFrameConfiguration.defaultGOPRingBufferMaxBytes,
         viewportDisplayPolicy: ViewportDisplayPolicy = .default,
-        deinterlaceMode: DeinterlaceMode = .off
+        deinterlaceMode: DeinterlaceMode = .off,
+        subtitleReferenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits
     ) {
         let raw = decoderPolicy == .forceSoftwareRaw || enabledCapabilities.contains(.rawInterlacedSoftwareDecode)
         self.enabledCapabilities = raw ? enabledCapabilities.union([.rawInterlacedSoftwareDecode]) : enabledCapabilities
@@ -121,6 +131,10 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         self.gopRingBufferMaxBytes = max(0, gopRingBufferMaxBytes)
         self.viewportDisplayPolicy = viewportDisplayPolicy
         self.deinterlaceMode = raw ? .off : deinterlaceMode
+        let fallbackNits = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits
+        self.subtitleReferenceWhiteNits = subtitleReferenceWhiteNits.isFinite
+            ? min(400.0, max(80.0, subtitleReferenceWhiteNits))
+            : fallbackNits
     }
 
     /// Default configuration with every bespoke feature disabled and system media controls isolated.

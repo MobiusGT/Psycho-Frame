@@ -25,6 +25,7 @@ extension PsychoFrameController {
         )
         viewportContainerSize = sanitized
         recomputeVideoContentRect()
+        scheduleSubtitleRefresh()
     }
 
     /// Computes exact post-crop, SAR-aware, zoom/pan-adjusted video rect inside `containerSize`.

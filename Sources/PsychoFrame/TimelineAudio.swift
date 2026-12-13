@@ -41,7 +41,7 @@ extension PsychoFrameController {
         let selection = await engine.trackState
         guard revision == audioRevision, self.engine === engine else { throw CancellationError() }
         externalAudioSource = nil
-        tracks = selection
+        applyEngineTrackState(selection)
         mediaInfo?.audioStreamIndex = trackID
         refreshPeaks()
     }
@@ -65,7 +65,7 @@ extension PsychoFrameController {
         try await engine.replaceAudio(track: nil, external: input, delay: origin + offset - input.origin)
         let selection = await engine.trackState
         guard revision == audioRevision, self.engine === engine else { throw CancellationError() }
-        tracks = selection
+        applyEngineTrackState(selection)
         externalAudioSource = source
         refreshPeaks()
     }

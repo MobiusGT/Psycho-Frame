@@ -18,6 +18,11 @@ public final class PsychoFrameController {
     public internal(set) var videoContentRect: CGRect = .zero
     public private(set) var sourceFieldOrder: FieldOrder = .progressive
     public private(set) var deinterlaceMode: DeinterlaceMode
+    public internal(set) var activeLiveASSSlot: LiveASSSlot = .primary
+    public internal(set) var renderedSubtitleRects: [RenderedSubtitleRect] = []
+    public internal(set) var embeddedSubtitlesVisible: Bool = true
+    public internal(set) var liveASSOverrideVisible: Bool = true
+    public internal(set) var selectedSubtitleTrackID: StreamID?
 
     public var viewportDisplayPolicy: ViewportDisplayPolicy {
         didSet {
@@ -25,6 +30,7 @@ public final class PsychoFrameController {
             recomputeVideoContentRect()
             applyLayerDisplayPolicy()
             scheduleDisplayOverridesSync(reapplyPausedFrame: true)
+            scheduleSubtitleRefresh()
         }
     }
 
@@ -32,6 +38,7 @@ public final class PsychoFrameController {
         didSet {
             guard viewportTransform != oldValue else { return }
             recomputeVideoContentRect()
+            scheduleSubtitleRefresh()
         }
     }
 
@@ -41,6 +48,7 @@ public final class PsychoFrameController {
             guard colorOverride != oldValue else { return }
             observation?.setColorOverride(colorOverride)
             scheduleDisplayOverridesSync(reapplyPausedFrame: true)
+            scheduleSubtitleRefresh()
         }
     }
 
@@ -66,6 +74,14 @@ public final class PsychoFrameController {
     @ObservationIgnored var syncTask: Task<Void, Never>?
     @ObservationIgnored var syncRevision: UInt64 = 0
     @ObservationIgnored var subtitleCompositor: (any SubtitleFrameCompositor)?
+    @ObservationIgnored var subtitleEngine: PsychoFrameSubtitleEngine?
+    @ObservationIgnored var subtitleLayerHost: SubtitleOverlayHost?
+    @ObservationIgnored var subtitleRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var subtitlePlaybackTask: Task<Void, Never>?
+    @ObservationIgnored var subtitleRevision: UInt64 = 0
+    @ObservationIgnored var subtitleRenderGeneration: UInt64 = 0
+    @ObservationIgnored var loadedEmbeddedFontURL: URL?
+    @ObservationIgnored var lastSubtitleOverlay: RenderedSubtitleOutput?
     @ObservationIgnored var peakTask: Task<Void, Never>?
     @ObservationIgnored var burstHandler: (@MainActor @Sendable (FrameStepAudioBurst) -> Void)?
     @ObservationIgnored var burstPlayer: BurstPlayer?
@@ -91,6 +107,9 @@ public final class PsychoFrameController {
         burstPlayer?.stop()
         events?.cancel()
         displayOverrideSyncTask?.cancel()
+        subtitleRefreshTask?.cancel()
+        subtitlePlaybackTask?.cancel()
+        subtitleLayerHost?.detach()
         ringBuffer?.evictAll()
         if let engine {
             let pending = opening
@@ -151,6 +170,7 @@ public final class PsychoFrameController {
         let url = try source.url
         try Task.checkCancellation()
         resetTimeline()
+        resetSubtitlesBeforeOpen()
         let previous = engine
         let pending = opening
         events?.cancel()
@@ -226,7 +246,7 @@ public final class PsychoFrameController {
             streamStartPTS = resolvedStartPTS
             if let videoFormat, let videoParams {
                 streamChroma = videoParams.pointer.pointee.chroma_location
-                streamColor = ColorMetadata(videoFormat.color, chroma: streamChroma, depth: videoFormat.bitDepth)
+                streamColor = ColorMetadata(videoFormat.color, chroma: streamChroma, depth: videoFormat.bitDepth, dolbyVision: info.dolbyVision)
             } else {
                 streamChroma = AVCHROMA_LOC_UNSPECIFIED
                 streamColor = ColorMetadata()
@@ -240,7 +260,7 @@ public final class PsychoFrameController {
             }
             clock.bind(player, origin: origin)
             mediaInfo = info
-            tracks = selections
+            applyEngineTrackState(selections)
             packetIndex = payload.packetIndex
             sourceFieldOrder = fieldOrder
             sourcePixelCrop = PixelCrop(
@@ -269,6 +289,7 @@ public final class PsychoFrameController {
             guard engine === player else { throw CancellationError() }
             listen(to: player)
             refreshPeaks()
+            await prepareSubtitlesAfterOpen()
             await syncFollowers(force: true)
             return info
         } catch {
@@ -299,6 +320,7 @@ public final class PsychoFrameController {
         activeFrameRawPTS = nil
         await engine.play()
         await updateState(from: engine)
+        updateSubtitlePlaybackLoop()
         await syncFollowers()
     }
 
@@ -312,12 +334,16 @@ public final class PsychoFrameController {
         await engine.pause()
         await updateState(from: engine)
         guard self.engine === engine else { return }
+        stopSubtitlePlaybackLoop()
         await syncFollowers(force: true)
         if let shown = await engine.currentShownFrame(), self.engine === engine {
             activeFrameRawPTS = rawPTS(for: shown)
             if let ringBuffer, let entry = makeRingEntry(from: shown) {
                 ringBuffer.seedSingle(entry, atStartOfStream: entry.pts.rawPTS <= streamStartPTS)
             }
+        }
+        if subtitleEngine != nil {
+            await refreshActiveSubtitles()
         }
     }
 
@@ -353,6 +379,10 @@ public final class PsychoFrameController {
             ringBuffer?.evictAll()
             activeFrameRawPTS = nil
         }
+        if subtitleEngine != nil {
+            await refreshActiveSubtitles()
+            updateSubtitlePlaybackLoop()
+        }
         await syncFollowers(force: true)
     }
 
@@ -383,6 +413,7 @@ public final class PsychoFrameController {
 
     public func close() async {
         resetTimeline()
+        await resetSubtitlesOnClose()
         let linked = followers
         followers.removeAll()
         let player = engine
@@ -426,12 +457,13 @@ public final class PsychoFrameController {
                 switch event {
                 case .stateChanged:
                     await self.updateState(from: player)
+                    self.updateSubtitlePlaybackLoop()
                     if self.playbackState == .playing, self.syncTask == nil, !self.followers.isEmpty {
                         await self.syncFollowers()
                     }
                 case .tracksChanged:
                     let selection = await player.trackState
-                    if self.engine === player { self.tracks = selection }
+                    if self.engine === player { self.applyEngineTrackState(selection) }
                 case .ended:
                     if await player.playbackState == .ended, self.engine === player {
                         if let session = self.activeRange {

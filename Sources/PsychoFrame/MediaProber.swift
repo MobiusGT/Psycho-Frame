@@ -40,8 +40,9 @@ public enum MediaProber {
 
     private static func inspect(_ reader: ReelEngine.MediaSource) throws -> MediaProbeResult {
         guard let index = reader.videoStreamIndex ?? reader.audioStreamIndex,
-              let stream = reader.stream(index)?.pointee,
+              let streamPointer = reader.stream(index),
               let primary = reader.streamInfo(index, video: nil) else { throw EngineError.noPlayableStream }
+        let stream = streamPointer.pointee
         let streams = try (0..<reader.streamCount).compactMap { index in
             try Task.checkCancellation()
             return reader.streamInfo(index, video: nil)
@@ -55,8 +56,9 @@ public enum MediaProber {
             : containerDuration(reader)
         let crop = pixelCrop(parameters)
         let geometry = video.map { Geometry($0, crop: crop) }
+        let dolbyVision = video != nil ? DolbyVisionProbe.config(of: streamPointer) : nil
         let color = try video.map { video in
-            try videoColor(reader, parameters: stream.codecpar, depth: video.bitDepth)
+            try videoColor(reader, parameters: stream.codecpar, depth: video.bitDepth, dolbyVision: dolbyVision)
         }
         return MediaProbeResult(
             formatName: reader.formatName, streamIndex: index,
@@ -68,7 +70,7 @@ public enum MediaProber {
             duration: duration, estimatedFrameCount: video.flatMap { frameCount(stream, duration: duration, rate: $0.frameRate) },
             codecName: primary.codec,
             pixelFormat: video.flatMap { _ in av_get_pix_fmt_name(AVPixelFormat(rawValue: parameters.format)).map { String(cString: $0) } },
-            bitDepth: video?.bitDepth, color: color,
+            bitDepth: video?.bitDepth, color: color, dolbyVision: dolbyVision,
             fieldOrder: video != nil ? FieldOrder(parameters.field_order) : .progressive,
             chapters: try chapters(reader),
             audioTracks: streams.filter { $0.kind == .audio }.map(MediaTrack.init),
@@ -98,11 +100,15 @@ public enum MediaProber {
     }
 
     private static func videoColor(
-        _ reader: ReelEngine.MediaSource, parameters: UnsafePointer<AVCodecParameters>, depth: Int
+        _ reader: ReelEngine.MediaSource,
+        parameters: UnsafePointer<AVCodecParameters>,
+        depth: Int,
+        dolbyVision: DolbyVisionConfig?
     ) throws -> ColorMetadata {
         var color = VideoColor(codecParameters: parameters)
-        if color.needsFrameProbe {
-            // In-band HDR metadata can be absent from the header. Probe at most one keyframe.
+        let needsHDRStaticProbe = color.isHDR && (color.masteringDisplay == nil || color.contentLightLevel == nil)
+        if color.needsFrameProbe || needsHDRStaticProbe {
+            // In-band HDR metadata (MDCV/CLL SEI) can be absent from container headers. Probe at most one keyframe.
             for _ in 0..<128 {
                 try Task.checkCancellation()
                 guard let packet = try reader.readPacket() else { break }
@@ -113,7 +119,7 @@ public enum MediaProber {
                 break
             }
         }
-        return ColorMetadata(color, chroma: parameters.pointee.chroma_location, depth: depth)
+        return ColorMetadata(color, chroma: parameters.pointee.chroma_location, depth: depth, dolbyVision: dolbyVision)
     }
 
     static func pixelCrop(_ parameters: AVCodecParameters) -> PixelCrop {

@@ -28,6 +28,9 @@ extension PsychoFrameController {
     public func stepFrame(by delta: Int) async throws -> TappedVideoFrame? {
         cancelActiveRange()
         let frame = try await landStep(by: delta)
+        if subtitleEngine != nil {
+            await refreshActiveSubtitles()
+        }
         if delta != 0 {
             await syncFollowers(force: true)
             if configuration.isEnabled(.frameStepAudioBurst) {

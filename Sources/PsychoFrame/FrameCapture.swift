@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreMedia
+import CoreVideo
 import CReelDeps
 import Foundation
 import ReelCore
@@ -17,6 +18,7 @@ extension PsychoFrameController {
     public func captureFrame(at time: RationalTime, includeSubtitles: Bool = false) async throws -> CGImage {
         try requireCapability(.offClockFrameCapture)
         guard let mediaInfo else { throw EngineError.notOpen }
+        if includeSubtitles { syncSubtitleCompositor() }
         let compositor = includeSubtitles ? subtitleCompositor : nil
         let image = try await PsychoFrameTools.captureFrame(
             from: .file(mediaInfo.url), at: time, displayPolicy: viewportDisplayPolicy, colorOverride: colorOverride
@@ -149,34 +151,42 @@ final class OfflineVideoReader {
         let scale = maxDimension.map { min(1, Double($0) / Double(max(displayWidth, contentHeight))) } ?? 1
         let outW = max(1, Int((Double(displayWidth) * scale).rounded()))
         let outH = max(1, Int((Double(contentHeight) * scale).rounded()))
-        let space = color.cgColorSpace(width: width, height: height)
         let flags = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let space = color.isHDRTransfer
+            ? (CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB())
+            : color.cgColorSpace(width: width, height: height)
         func bitmap(_ w: Int, _ h: Int) throws -> CGContext {
             guard let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                          space: space, bitmapInfo: flags) else { throw EngineError.decoderFailed("Bitmap allocation") }
             return canvas
         }
-        // Scale directly into the destination when possible. Crop in RGB for odd chroma insets.
-        let canvas = try bitmap(crop == .zero ? outW : width, crop == .zero ? outH : height)
-        let filter = policy.scalingFilter == .nearest ? SWS_POINT : SWS_BILINEAR
-        let format = AVPixelFormat(rawValue: frame.pointee.format)
-        guard let sws = sws_getContext(frame.pointee.width, frame.pointee.height, format,
-                                       Int32(canvas.width), Int32(canvas.height), AV_PIX_FMT_BGRA,
-                                       Int32(filter.rawValue), nil, nil, nil) else {
-            throw EngineError.decoderFailed("Offline color conversion")
+        var image: CGImage
+        if color.isHDRTransfer {
+            image = try toneMappedHDRImage(frame, width: width, height: height, tags: tags, color: color)
+        } else {
+            // Scale directly into the destination when possible. Crop in RGB for odd chroma insets.
+            let canvas = try bitmap(crop == .zero ? outW : width, crop == .zero ? outH : height)
+            let filter = policy.scalingFilter == .nearest ? SWS_POINT : SWS_BILINEAR
+            let format = AVPixelFormat(rawValue: frame.pointee.format)
+            guard let sws = sws_getContext(frame.pointee.width, frame.pointee.height, format,
+                                           Int32(canvas.width), Int32(canvas.height), AV_PIX_FMT_BGRA,
+                                           Int32(filter.rawValue), nil, nil, nil) else {
+                throw EngineError.decoderFailed("Offline color conversion")
+            }
+            defer { sws_freeContext(sws) }
+            let coefficients = sws_getCoefficients(color.swsColorspace(width: width, height: height))
+            try FFmpegError.check(sws_setColorspaceDetails(sws, coefficients, color.range == .full ? 1 : 0,
+                                                            coefficients, 1, 0, 1 << 16, 1 << 16), "color matrix")
+            let data = frame.pointee.data
+            let lines = frame.pointee.linesize
+            let planes: [UnsafePointer<UInt8>?] = [data.0, data.1, data.2, data.3].map { $0.map { UnsafePointer($0) } }
+            var dst: [UnsafeMutablePointer<UInt8>?] = [canvas.data?.assumingMemoryBound(to: UInt8.self), nil, nil, nil]
+            var stride: [Int32] = [Int32(canvas.bytesPerRow), 0, 0, 0]
+            try FFmpegError.check(sws_scale(sws, planes, [lines.0, lines.1, lines.2, lines.3], 0,
+                                            frame.pointee.height, &dst, &stride), "convert frame")
+            guard let converted = canvas.makeImage() else { throw EngineError.decoderFailed("Missing offline image") }
+            image = converted
         }
-        defer { sws_freeContext(sws) }
-        let coefficients = sws_getCoefficients(color.swsColorspace(width: width, height: height))
-        try FFmpegError.check(sws_setColorspaceDetails(sws, coefficients, color.range == .full ? 1 : 0,
-                                                        coefficients, 1, 0, 1 << 16, 1 << 16), "color matrix")
-        let data = frame.pointee.data
-        let lines = frame.pointee.linesize
-        let planes: [UnsafePointer<UInt8>?] = [data.0, data.1, data.2, data.3].map { $0.map { UnsafePointer($0) } }
-        var dst: [UnsafeMutablePointer<UInt8>?] = [canvas.data?.assumingMemoryBound(to: UInt8.self), nil, nil, nil]
-        var stride: [Int32] = [Int32(canvas.bytesPerRow), 0, 0, 0]
-        try FFmpegError.check(sws_scale(sws, planes, [lines.0, lines.1, lines.2, lines.3], 0,
-                                        frame.pointee.height, &dst, &stride), "convert frame")
-        guard var image = canvas.makeImage() else { throw EngineError.decoderFailed("Missing offline image") }
         if crop != .zero {
             let rect = CGRect(x: crop.left, y: crop.top, width: contentWidth, height: contentHeight)
             guard let cropped = image.cropping(to: rect) else { throw TimelineError.invalidArgument }
@@ -191,5 +201,66 @@ final class OfflineVideoReader {
         output.draw(image, in: CGRect(x: -CGFloat(outW) / 2, y: -CGFloat(outH) / 2, width: CGFloat(outW), height: CGFloat(outH)))
         guard let result = output.makeImage() else { throw EngineError.decoderFailed("Display conversion") }
         return result
+    }
+
+    private func toneMappedHDRImage(
+        _ frame: UnsafeMutablePointer<AVFrame>,
+        width: Int,
+        height: Int,
+        tags: VideoColor,
+        color: ColorMetadata
+    ) throws -> CGImage {
+        let cvFormat: OSType = color.range == .full
+            ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: cvFormat,
+            kCVPixelBufferWidthKey: width,
+            kCVPixelBufferHeightKey: height,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
+        ]
+        var created: CVPixelBuffer?
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, cvFormat, attrs as CFDictionary, &created)
+        guard status == kCVReturnSuccess, let buffer = created else {
+            throw EngineError.decoderFailed("HDR buffer allocation")
+        }
+        guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
+            throw EngineError.decoderFailed("HDR buffer lock")
+        }
+        let format = AVPixelFormat(rawValue: frame.pointee.format)
+        guard let sws = sws_getContext(
+            frame.pointee.width, frame.pointee.height, format,
+            Int32(width), Int32(height), AV_PIX_FMT_P010LE,
+            Int32(SWS_BILINEAR.rawValue), nil, nil, nil
+        ) else {
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            throw EngineError.decoderFailed("HDR packing context")
+        }
+        defer { sws_freeContext(sws) }
+        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)?.assumingMemoryBound(to: UInt8.self),
+              let uvBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1)?.assumingMemoryBound(to: UInt8.self) else {
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            throw EngineError.decoderFailed("HDR plane address")
+        }
+        let data = frame.pointee.data
+        let lines = frame.pointee.linesize
+        let src: [UnsafePointer<UInt8>?] = [data.0, data.1, data.2, data.3].map { $0.map { UnsafePointer($0) } }
+        var dst: [UnsafeMutablePointer<UInt8>?] = [yBase, uvBase, nil, nil]
+        var dstStride: [Int32] = [
+            Int32(CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)),
+            Int32(CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)),
+            0, 0,
+        ]
+        let scaled = sws_scale(sws, src, [lines.0, lines.1, lines.2, lines.3], 0, frame.pointee.height, &dst, &dstStride)
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        try FFmpegError.check(scaled, "pack HDR frame")
+        var effectiveTags = tags
+        if color.transferFunction == "smpte2084" { effectiveTags.transfer = AVCOL_TRC_SMPTE2084 }
+        else if color.transferFunction == "arib-std-b67" { effectiveTags.transfer = AVCOL_TRC_ARIB_STD_B67 }
+        if color.primaries == "bt2020" { effectiveTags.primaries = AVCOL_PRI_BT2020 }
+        if color.yCbCrMatrix == "bt2020nc" { effectiveTags.matrix = AVCOL_SPC_BT2020_NCL }
+        effectiveTags.range = color.range == .full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG
+        effectiveTags.attach(to: buffer, width: width, height: height)
+        return try HDRToneMapper.sdrImage(buffer)
     }
 }

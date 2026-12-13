@@ -547,7 +547,8 @@ enum GOPWindowDecoder {
             ColorMetadata(
                 $0.color,
                 chroma: $0.chromaLocation == AVCHROMA_LOC_UNSPECIFIED ? streamChroma : $0.chromaLocation,
-                depth: $0.bitDepth
+                depth: $0.bitDepth,
+                dolbyVision: streamColor.dolbyVision
             )
         } ?? streamColor
         return FrameMetadata(

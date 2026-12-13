@@ -103,7 +103,8 @@ extension ColorMetadata {
             chromaLocation: chromaLocation,
             bitDepth: bitDepth,
             masteringDisplay: masteringDisplay,
-            contentLightLevel: contentLightLevel
+            contentLightLevel: contentLightLevel,
+            dolbyVision: override.transfer != nil ? nil : dolbyVision
         )
     }
 

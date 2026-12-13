@@ -69,9 +69,10 @@ final class PlaybackTelemetry: VideoObservation {
 
     func started(_ decoder: any VideoDecoding, parameters: CodecParameters, format: VideoFormat) {
         let chroma = parameters.pointer.pointee.chroma_location
+        let dolbyVision = DolbyVisionProbe.config(codecParameters: parameters.pointer)
         let stream = Stream(
             timebase: parameters.timeBase, start: parameters.startPTS ?? 0,
-            color: ColorMetadata(format.color, chroma: chroma, depth: format.bitDepth),
+            color: ColorMetadata(format.color, chroma: chroma, depth: format.bitDepth, dolbyVision: dolbyVision),
             chroma: chroma, fieldOrder: format.fieldOrder,
             decoderName: (decoder as? SoftwareVideoDecoder)?.codecName ?? "VideoToolbox (\(format.codecName))",
             hardware: pipelineEnabled && (decoder as? VTVideoDecoder)?.usesHardware == true
@@ -151,7 +152,7 @@ final class PlaybackTelemetry: VideoObservation {
         let order = Deinterlacer.fieldOrder(of: frame, stream: stream.fieldOrder)
         let color = details.map {
             ColorMetadata($0.color, chroma: $0.chromaLocation == AVCHROMA_LOC_UNSPECIFIED ? stream.chroma : $0.chromaLocation,
-                          depth: $0.bitDepth)
+                          depth: $0.bitDepth, dolbyVision: stream.color.dolbyVision)
         } ?? stream.color
         return FrameMetadata(
             pts: RationalTime(rawPTS: pts, startPTS: stream.start, timebase: base),
