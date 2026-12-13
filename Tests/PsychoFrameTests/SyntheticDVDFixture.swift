@@ -76,7 +76,10 @@ final class SyntheticDVDFixture: Sendable {
         let splitAfterFirstCell: Bool
     }
 
-    init(discName: String = "ANIME_TEST_DISC") async throws {
+    private let multiPackVobSub: Bool
+
+    init(discName: String = "ANIME_TEST_DISC", multiPackVobSub: Bool = false) async throws {
+        self.multiPackVobSub = multiPackVobSub
         rootDirectory = URL.temporaryDirectory.appending(
             path: "psycho-frame-dvd-\(UUID().uuidString)",
             directoryHint: .isDirectory
@@ -179,7 +182,7 @@ final class SyntheticDVDFixture: Sendable {
         )
         let vts1Cell2 = buildDVDCell(
             from: rawN2, startSector: vts1Cell1.lastSector + 1, vobID: 2, cellID: 1,
-            isPAL: false, injectVobSub: false
+            isPAL: false, injectVobSub: multiPackVobSub
         )
 
         var clut = [UInt32](repeating: Self.blackYUVCLUT, count: 16)
@@ -441,8 +444,14 @@ final class SyntheticDVDFixture: Sendable {
                 // Append after VOBU 0's first keyframe packs so FFmpeg's dvdvideo demuxer has
                 // already locked onto the initial video keyframe (`play_started == 1`) before
                 // seeing the Private Stream 1 subpicture packet.
-                let spuPack = Self.makeVobSubSPUPack(pts90k: UInt64(pts) + 9_000, scr90k: UInt64(pts))
-                slice.append(spuPack)
+                if multiPackVobSub {
+                    let spu = Self.makeMultiPackVobSubSPUPayload()
+                    let packs = Self.makeVobSubPESPackets(from: spu, pts90k: UInt64(pts) + 9_000, scr90k: UInt64(pts))
+                    slice.append(contentsOf: packs)
+                } else {
+                    let spuPack = Self.makeVobSubSPUPack(pts90k: UInt64(pts) + 9_000, scr90k: UInt64(pts))
+                    slice.append(spuPack)
+                }
             }
             rawVOBUs.append(RawVOBU(packs: slice, startPTS: pts))
         }
@@ -709,6 +718,115 @@ final class SyntheticDVDFixture: Sendable {
             }
         }
         return pack
+    }
+
+    /// Constructs a spec-valid 4,354-byte VobSub SPU (requiring 3 DVD-Video 2048-byte PES packs)
+    /// painting a solid 180x48 vivid-red rectangle at `(180, 340)` on a 720x480 DVD canvas.
+    static func makeMultiPackVobSubSPUPayload(stopDelayUnits: UInt16? = 120) -> Data {
+        let width = 180
+        let height = 48
+        let fieldRows = height / 2
+        let rowBytes = width / 2 // 0x55 encodes two 1-pixel runs of color index 1
+        let fieldBytes = fieldRows * rowBytes // 2,160 bytes per field
+        let topFieldOffset = 4
+        let botFieldOffset = topFieldOffset + fieldBytes
+        let dcsqtOffset = botFieldOffset + fieldBytes
+
+        let x1 = 180, x2 = 180 + width - 1, y1 = 340, y2 = 340 + height - 1
+        let dcsq0Size = 2 + 2 + 3 + 3 + 7 + 5 + 1 + 1 // 24 bytes
+        let dcsq1Offset = dcsqtOffset + dcsq0Size
+        let dcsq1Size = stopDelayUnits != nil ? (2 + 2 + 1 + 1) : 0
+        let spuTotalSize = dcsq1Offset + dcsq1Size
+
+        var spu = Data(count: spuTotalSize)
+        writeBE16(UInt16(spuTotalSize), into: &spu, at: 0)
+        writeBE16(UInt16(dcsqtOffset), into: &spu, at: 2)
+        for idx in topFieldOffset..<dcsqtOffset {
+            spu[idx] = 0x55
+        }
+
+        var p = dcsqtOffset
+        writeBE16(0, into: &spu, at: p); p += 2
+        writeBE16(UInt16(stopDelayUnits != nil ? dcsq1Offset : dcsqtOffset), into: &spu, at: p); p += 2
+        spu[p] = 0x03; spu[p + 1] = 0x21; spu[p + 2] = 0x10; p += 3 // SET_COLOR: e2=2, e1=1, p=1, b=0
+        spu[p] = 0x04; spu[p + 1] = 0xFF; spu[p + 2] = 0xF0; p += 3 // SET_CONTR: e2=15, e1=15, p=15, b=0
+        spu[p] = 0x05 // SET_DAREA
+        spu[p + 1] = UInt8((x1 >> 4) & 0xFF)
+        spu[p + 2] = UInt8(((x1 & 0x0F) << 4) | ((x2 >> 8) & 0x0F))
+        spu[p + 3] = UInt8(x2 & 0xFF)
+        spu[p + 4] = UInt8((y1 >> 4) & 0xFF)
+        spu[p + 5] = UInt8(((y1 & 0x0F) << 4) | ((y2 >> 8) & 0x0F))
+        spu[p + 6] = UInt8(y2 & 0xFF)
+        p += 7
+        spu[p] = 0x06 // SET_DSPXA
+        writeBE16(UInt16(topFieldOffset), into: &spu, at: p + 1)
+        writeBE16(UInt16(botFieldOffset), into: &spu, at: p + 3)
+        p += 5
+        spu[p] = 0x01; p += 1 // STA_DSP
+        spu[p] = 0xFF; p += 1 // CMD_END
+
+        if let stopDelayUnits {
+            writeBE16(stopDelayUnits, into: &spu, at: p); p += 2
+            writeBE16(UInt16(dcsq1Offset), into: &spu, at: p); p += 2
+            spu[p] = 0x02; p += 1 // STP_DSP
+            spu[p] = 0xFF // CMD_END
+        }
+        return spu
+    }
+
+    /// Encapsulates an arbitrary-size VobSub SPU across consecutive 2048-byte DVD-Video Private
+    /// Stream 1 (`0xBD`, substream `0x20`) packs per DVD-Video 1.1: PTS on pack #1 only, and
+    /// `PTS_DTS_flags = 0x00` (no PTS) on continuation packs #2..#N.
+    static func makeVobSubPESPackets(from spu: Data, pts90k: UInt64, scr90k: UInt64) -> [Data] {
+        var packs: [Data] = []
+        var offset = 0
+        var packIndex = 0
+        while offset < spu.count {
+            let isFirst = packIndex == 0
+            // Pack header (14) + PES start/len/flags (9) + optional PTS (5) + substream ID (1).
+            let headerBytes = 14 + (isFirst ? 15 : 10)
+            let maxPayload = Self.sectorSize - headerBytes
+            let chunkLen = min(maxPayload, spu.count - offset)
+            let chunk = spu[offset..<(offset + chunkLen)]
+
+            var pack = Data(count: Self.sectorSize)
+            pack[0] = 0x00; pack[1] = 0x00; pack[2] = 0x01; pack[3] = 0xBA
+            writeSCR(scr90k + UInt64(packIndex * 180), into: &pack, at: 4)
+            pack[10] = 0x01; pack[11] = 0x89; pack[12] = 0xC3; pack[13] = 0xF8
+
+            var q = 14
+            let pesLen = (isFirst ? 3 + 5 + 1 : 3 + 1) + chunkLen
+            pack[q] = 0x00; pack[q + 1] = 0x00; pack[q + 2] = 0x01; pack[q + 3] = 0xBD
+            writeBE16(UInt16(pesLen), into: &pack, at: q + 4)
+            pack[q + 6] = 0x81
+            if isFirst {
+                pack[q + 7] = 0x80 // PTS present
+                pack[q + 8] = 0x05 // PTS length
+                writePTS(pts90k, into: &pack, at: q + 9)
+                pack[q + 14] = 0x20 // Subpicture stream #0
+                q += 15
+            } else {
+                pack[q + 7] = 0x00 // No PTS on continuation PES packs (DVD-Video 1.1)
+                pack[q + 8] = 0x00
+                pack[q + 9] = 0x20 // Subpicture stream #0
+                q += 10
+            }
+            pack.replaceSubrange(q..<(q + chunkLen), with: chunk)
+            q += chunkLen
+
+            let rem = Self.sectorSize - q
+            if rem >= 6 {
+                pack[q] = 0x00; pack[q + 1] = 0x00; pack[q + 2] = 0x01; pack[q + 3] = 0xBE
+                writeBE16(UInt16(rem - 6), into: &pack, at: q + 4)
+                for idx in (q + 6)..<Self.sectorSize {
+                    pack[idx] = 0xFF
+                }
+            }
+            packs.append(pack)
+            offset += chunkLen
+            packIndex += 1
+        }
+        return packs
     }
 
     // MARK: - IFO/BUP Writers

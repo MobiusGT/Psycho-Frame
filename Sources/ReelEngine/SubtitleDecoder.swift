@@ -264,8 +264,12 @@ public final class SubtitleDecoder {
     /// Decodes one PGS or DVD packet. Returns a display set when the packet completed one (a PGS
     /// display set with no objects clears the screen and has no rects).
     public func decodeBitmap(_ packet: Packet) throws -> BitmapDisplaySet? {
+        try decodeBitmap(SubtitleSourcePacket(packet))
+    }
+
+    /// Decodes one pre-assembled PGS or DVD subtitle payload.
+    public func decodeBitmap(_ source: SubtitleSourcePacket) throws -> BitmapDisplaySet? {
         guard isBitmap else { return nil }
-        let source = SubtitleSourcePacket(packet)
         return try withDecodedSubtitle(source) { subtitle -> BitmapDisplaySet? in
             let start: MediaTime
             if subtitle.pts != reel_av_nopts() {
@@ -296,6 +300,11 @@ public final class SubtitleDecoder {
                 canvasHeight: canvas?.height ?? 0
             )
         } ?? nil
+    }
+
+    /// Flushes internal codec state (such as buffered partial SPU bytes) across seeks or errors.
+    public func flush() {
+        if let context { avcodec_flush_buffers(context) }
     }
 
     // MARK: libavcodec

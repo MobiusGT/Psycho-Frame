@@ -132,9 +132,20 @@ extension PsychoFrameController {
         let origin = MediaTime(clock.origin) ?? .zero
         guard let demuxer = await player.videoDemuxer,
               let parameters = demuxer.streamParameters[trackID] else { throw TimelineError.invalidTrack }
-        let payload = EmbeddedSubtitleTrack(store: demuxer.store, parameters: parameters, format: track.format,
-            matroska: info.formatName.contains("matroska"), title: track.title, language: track.language,
-            origin: max(.zero, origin), source: currentSource, cssPath: configuration.dvdCSSLibraryPath)
+        let videoSize = info.videoStream?.video
+        let payload = EmbeddedSubtitleTrack(
+            store: demuxer.store,
+            parameters: parameters,
+            format: track.format,
+            matroska: info.formatName.contains("matroska"),
+            title: track.title,
+            language: track.language,
+            origin: max(.zero, origin),
+            source: currentSource,
+            cssPath: configuration.dvdCSSLibraryPath,
+            fallbackCanvasWidth: videoSize?.width ?? 0,
+            fallbackCanvasHeight: videoSize?.height ?? 0
+        )
         try Task.checkCancellation()
         guard engine === player, revision == subtitleSelectionRevision else { throw CancellationError() }
         let subEngine = try await ensureSubtitleEngine()

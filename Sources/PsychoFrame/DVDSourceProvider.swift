@@ -92,7 +92,7 @@ public enum DVDFolderResolver {
             return nil
         }
         for item in items where item.lastPathComponent.caseInsensitiveCompare(target) == .orderedSame {
-            let values = try? item.resourceValues(forKeys: [.isDirectoryKey])
+            let values = try? item.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey])
             if (values?.isDirectory ?? false) == expectDirectory {
                 return item
             }

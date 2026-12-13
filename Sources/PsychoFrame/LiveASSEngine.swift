@@ -516,8 +516,13 @@ actor PsychoFrameSubtitleEngine {
         guard current.backfilledEpoch != epoch, let first = track.store.storedRange?.lowerBound,
               first > max(track.origin, target - EmbeddedSubtitleTrack.lookBehind) else { return }
         let prefix = try await PsychoFrameTools.withReader(track.source, dvdCSSLibraryPath: track.cssPath) { reader in
-            try EmbeddedSubtitleTrack.window(in: reader, stream: track.parameters.streamIndex, at: target, origin: track.origin)
-                .filter { ($0.time ?? first) < first }
+            let windowPackets = try EmbeddedSubtitleTrack.window(
+                in: reader,
+                stream: track.parameters.streamIndex,
+                at: target,
+                origin: track.origin
+            )
+            return EmbeddedSubtitleTrack.prefixPackets(windowPackets, before: first)
         }
         guard current === embedded, track.store.epoch == epoch else { return }
         try current.reset(with: prefix)
@@ -643,11 +648,13 @@ actor PsychoFrameSubtitleEngine {
             let time = MediaTime.milliseconds(clampedMs)
             if let set = embeddedBitmap.active(at: time), !set.rects.isEmpty {
                 let videoRect = PixelRect(x: 0, y: 0, width: renderW, height: renderH)
+                let canvasW = set.canvasWidth > 0 ? set.canvasWidth : storageW
+                let canvasH = set.canvasHeight > 0 ? set.canvasHeight : storageH
                 for item in set.rects {
                     let placed = BitmapSubtitles.place(
                         item.rect,
-                        canvasWidth: set.canvasWidth,
-                        canvasHeight: set.canvasHeight,
+                        canvasWidth: canvasW,
+                        canvasHeight: canvasH,
                         videoRect: videoRect
                     )
                     guard !placed.isEmpty else { continue }
