@@ -221,6 +221,10 @@ final class PipelineShared: Sendable {
     let videoEndedNanos = Atomic<UInt64>(0)
     /// The VP9 tile check beside VideoToolbox (section 7.10); nil for other streams.
     let tileCheck = Mutex<VP9TileCheck?>(nil)
+    /// Runtime-toggleable deinterlace gate (defaults on for upstream; PsychoFrame defaults off).
+    let deinterlaceEnabled = Atomic<Bool>(true)
+    /// Active per-session display overrides propagated to `VideoOutput`.
+    let displayOverrides = Mutex<VideoOutput.DisplayOverrides?>(nil)
 
     var currentGeneration: UInt64 { generation.load(ordering: .acquiring) }
 

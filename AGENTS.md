@@ -7,34 +7,37 @@ This file is the repo-level execution contract for agents working in `MobiusGT/P
 - **OS and Architecture:** macOS 27+ (`platforms: [.macOS(.v27)]`), Apple Silicon (`arm64`) only.
 - **Language Mode:** Swift 6 strict concurrency (`swiftLanguageModes: [.v6]`) with zero compiler warnings on Psycho Frame targets.
 - **Distribution Model:** Ad-hoc unsigned FOSS, **library-only Swift Package** (`PsychoFrame` product, plus optional `ReelCore`/`ReelEngine` libraries). Keep only a minimal local headless verification harness (`reelctl` executable target and Swift Testing suites). Do not ship or pull in `Sparkle`, `ReelUI`, or the standalone `Reel` macOS `.app` target.
-- **Concurrency Hygiene:** Prefer actors, `Sendable` value types, and structured concurrency (`withTaskGroup`). Avoid `@unchecked Sendable` except for tightly documented C/CoreMedia interop boxes (such as `CMReadySampleBuffer` or `CVReadOnlyPixelBuffer` wrappers).
+- **Versioned Binary Distribution:** Downstream apps consume versioned SwiftPM tags whose `Package.swift` pins a `.binaryTarget` release URL and SwiftPM checksum (`PsychoFrameDeps-<flavor>.xcframework.zip` + `.sha256`) published via manual `workflow_dispatch` (`.github/workflows/build-deps-xcframework.yml`) onto a dedicated dependency release tag. Local development keeps `release = nil` (local `vendor/PsychoFrameDeps.xcframework`).
+- **Embedded System-Media Isolation (Default Off):** `PsychoFrameConfiguration` defaults `integratesWithSystemMediaControls = false`, `allowsPictureInPicture = false`, and `deinterlaceMode = .off`. Embedded instances never register `MPNowPlayingInfoCenter` metadata, hijack `MPRemoteCommandCenter` media keys, enable Picture-in-Picture, or hold display sleep assertions unless explicitly opted in.
+- **Concurrency Hygiene:** Prefer actors, `Sendable` value types, and structured concurrency (`withTaskGroup`). Avoid `@unchecked Sendable` except for tightly documented C/CoreMedia/Dispatch interop boxes (such as `CMReadySampleBuffer`, `CVReadOnlyPixelBuffer`, or lock-guarded memory-pressure wrappers).
 
 ## 2. Strict Additive Boundary (Upstream Maintainability)
 
 Psycho Frame is a detached fork of `sdusteric/reel` maintained via Path-Filtered AI Triage Sync (see `docs/UPSTREAM_SYNC.md`).
 
 - **Keep upstream edits minimal and surgical:** Only touch files in `Sources/ReelCore/`, `Sources/ReelEngine/`, or `Sources/CReelDeps/` to add small visibility adjustments or clean hook seams.
-- **Isolate all Psycho Frame code:** Place new public types, controllers, utilities, and views in `Sources/PsychoFrame/`, or in separate additive extension files (for example `ReelEngine+<Feature>.swift` or `PlaybackEngine+<Feature>.swift`).
+- **Isolate all Psycho Frame code:** Place new public types, controllers, utilities, and views in `Sources/PsychoFrame/`, or in separate additive extension files (for example `PlaybackEngine+<Feature>.swift` or `VideoOutput+<Feature>.swift`).
 - **Preserve upstream history:** Do not refactor or reformat unrelated upstream code, and do not run raw `git merge upstream/main`.
 
 ## 3. Opt-In Modularity (Zero-Cost When Disabled)
 
-Every bespoke Psycho Frame capability MUST be gated through `PsychoFrameConfiguration` and default to disabled with **zero runtime cost** when off (no background tasks, timers, buffer retention, extra decode passes, or pixel conversions):
+Every bespoke Psycho Frame capability MUST be gated through `PsychoFrameConfiguration` and default to disabled with **zero runtime cost** when off (no background tasks, timers, memory-pressure sources, buffer retention, extra decode passes, or pixel conversions):
 
-1. Memory-capped GOP ring buffer
-2. Zero-copy YCbCr `CVPixelBuffer` frame tap
-3. Raw interlaced software decode
-4. In-memory `libass` hot-reload
-5. External audio sync
-6. `VIDEO_TS` catalog
-7. Pipeline telemetry
-8. Exact-PTS audio peaks
-9. Background keyframe thumbnail strip
-10. Headless luma frame checksum
+1. Demux-only video packet and keyframe index (`.packetIndex`, O(log n) frame/keyframe lookup, CFR/VFR detection)
+2. Memory-capped GOP ring buffer (`.gopRingBuffer`, `<5 ms` stepping, neighborhood filmstrip access, Pause-to-Play and memory-pressure eviction)
+3. Zero-copy YCbCr `CVPixelBuffer` frame tap with lazy `makeBGRA()` / `makeCGImage()` (`.zeroCopyYCbCrFrameTap` / `.frameTap`)
+4. Raw interlaced software decode (`.rawInterlacedSoftwareDecode`, default-off `deinterlaceMode`)
+5. Pipeline telemetry and live `PlaybackDiagnostics` (`.pipelineTelemetry`) + per-frame metadata (`.frameTelemetry`)
+6. Headless luma frame checksum (`.headlessLumaFrameChecksum`)
+7. Timeline and audio tooling (M3B: bounded A-B range/pre-roll, pitch-preserved rate + 60 ms step bursts, external audio sync `.externalAudioSync`, live A/B source swap and clock sync, off-clock `captureFrame(atMs:includeSubtitles:)`, active-track exact-PTS audio peaks `.exactPTSAudioPeaks`, background keyframe thumbnail strip `.backgroundKeyframeThumbnailStrip`, lossless clip export)
+8. In-memory dual-track `libass` hot-reload, custom fonts, rendered bounding rects, and HDR reference white (M4: `.inMemoryLibassHotReload`)
+9. `VIDEO_TS` catalog and lossless single-title `VIDEO_TS` export (M5: `.videoTSCatalog`, GPL build flavor)
+
+Runtime session policies (`ViewportDisplayPolicy`, `ViewportTransform` + `PlayRes` mapping, per-session `ColorOverride`, `DeinterlaceMode`) apply cleanly without breaking hardware VideoToolbox decoding.
 
 ## 4. Dependency and Licensing Contract
 
-- **Static Vendor Packaging:** Package static `arm64` vendor dependencies into `PsychoFrameDeps.xcframework` (replacing local `vendor/prefix` and `.unsafeFlags` in M1).
+- **Static Vendor Packaging:** Static `arm64` vendor dependencies live in `PsychoFrameDeps.xcframework` (no local `vendor/prefix` paths or `.unsafeFlags` in `Package.swift`).
 - **Never import Homebrew FFmpeg headers:** Swift's Clang importer must only see the repo's vendored headers. Homebrew FFmpeg headers have a different struct layout and cause runtime `SIGBUS`.
 - **GPL/LGPL Build-Flavor Seam:** v1 builds GPL-3.0 FFmpeg (`--enable-gpl --enable-version3` with `libdvdread` and `libdvdnav` for `VIDEO_TS`) behind an explicit build-flavor seam (`gpl` vs. `lgpl`) so a future dual LGPL/GPL (`Option C`) release can omit GPL-only components cleanly.
 - **Flavor detection:** `PsychoFrame.buildFlavor` must read `psychoframe_deps_is_gpl()` from the linked archive. Keep filesystem probes and flavor compiler flags out of `Package.swift`.

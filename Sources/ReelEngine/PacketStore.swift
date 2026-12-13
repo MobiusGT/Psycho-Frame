@@ -18,6 +18,8 @@ public final class Packet: @unchecked Sendable {
     public let rawDuration: Int64
     public let timeBase: Rational
     public let isKeyframe: Bool
+    /// Raw FFmpeg packet flags (`AVPacket.flags`).
+    package let rawFlags: Int32
     /// The container flagged the payload as damaged (`AV_PKT_FLAG_CORRUPT`, section 7.10).
     public let isCorrupt: Bool
     /// Byte position in the file, when known.
@@ -36,6 +38,7 @@ public final class Packet: @unchecked Sendable {
         rawDuration = owned.pointee.duration
         self.timeBase = Rational(timeBase.num, timeBase.den)
         isKeyframe = (owned.pointee.flags & AV_PKT_FLAG_KEY) != 0
+        rawFlags = owned.pointee.flags
         isCorrupt = (owned.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0
         position = owned.pointee.pos >= 0 ? owned.pointee.pos : nil
     }
@@ -59,6 +62,7 @@ public final class Packet: @unchecked Sendable {
         rawDuration = source.rawDuration
         timeBase = source.timeBase
         isKeyframe = source.isKeyframe
+        rawFlags = source.rawFlags
         isCorrupt = source.isCorrupt
         position = source.position
     }
@@ -79,6 +83,7 @@ public final class Packet: @unchecked Sendable {
         rawDuration = source.rawDuration
         timeBase = source.timeBase
         isKeyframe = source.isKeyframe
+        rawFlags = source.rawFlags
         isCorrupt = source.isCorrupt
         position = source.position
     }

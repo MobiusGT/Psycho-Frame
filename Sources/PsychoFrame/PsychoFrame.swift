@@ -10,6 +10,7 @@ public enum PsychoFrameBuildFlavor: String, Sendable, Hashable, CaseIterable {
 
 /// Opt-in bespoke capabilities exposed by Psycho Frame. All default to disabled (zero runtime cost).
 public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
+    case packetIndex
     case gopRingBuffer
     case zeroCopyYCbCrFrameTap
     case rawInterlacedSoftwareDecode
@@ -21,6 +22,9 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     case exactPTSAudioPeaks
     case backgroundKeyframeThumbnailStrip
     case headlessLumaFrameChecksum
+
+    /// Shorthand alias for `.zeroCopyYCbCrFrameTap`.
+    public static let frameTap: PsychoFrameCapability = .zeroCopyYCbCrFrameTap
 
     /// True when this capability requires the GPL build flavor.
     public var requiresGPLFlavor: Bool {
@@ -44,33 +48,73 @@ public enum SlowMotionAudioPolicy: Sendable, Hashable {
     }
 }
 
+/// Controls whether Reel's GPU deinterlacer processes frames flagged as interlaced.
+public enum DeinterlaceMode: String, Sendable, Hashable, CaseIterable {
+    /// Leave raw interlaced fields intact (default for embedded Psycho Frame sessions).
+    case off
+    /// Automatically deinterlace interlaced frames via `ReelEngine.Deinterlacer`.
+    case automatic
+}
+
 /// Immutable settings for one embedded player. Either raw opt-in enables the same pipeline.
 public struct PsychoFrameConfiguration: Sendable, Hashable {
+    public static let defaultGOPRingBufferMaxFrames = 24
+    public static let defaultGOPRingBufferMaxBytes = 512 * 1024 * 1024
+
     public let enabledCapabilities: Set<PsychoFrameCapability>
     public let decoderPolicy: DecoderPolicy
     public let audioOutputEnabled: Bool
     public let slowMotionAudioPolicy: SlowMotionAudioPolicy
+    /// Default false: embedded players never register Now Playing metadata or hijack hardware media keys.
+    public let integratesWithSystemMediaControls: Bool
+    /// Default false: embedded players never enable or advertise Picture-in-Picture.
+    public let allowsPictureInPicture: Bool
+    /// Maximum decoded frames retained in the opt-in GOP ring buffer while paused.
+    public let gopRingBufferMaxFrames: Int
+    /// Maximum real pixel-buffer bytes retained in the opt-in GOP ring buffer while paused.
+    public let gopRingBufferMaxBytes: Int
+    /// Initial viewport display crop, aspect, and scaling filter policy.
+    public let viewportDisplayPolicy: ViewportDisplayPolicy
+    /// Initial deinterlace mode (defaults to `.off`; `.forceSoftwareRaw` always enforces `.off`).
+    public let deinterlaceMode: DeinterlaceMode
 
     public init(
         enabledCapabilities: Set<PsychoFrameCapability> = [],
         decoderPolicy: DecoderPolicy = .automatic,
         audioOutputEnabled: Bool = true,
-        slowMotionAudioPolicy: SlowMotionAudioPolicy = .pitchCorrected
+        slowMotionAudioPolicy: SlowMotionAudioPolicy = .pitchCorrected,
+        integratesWithSystemMediaControls: Bool = false,
+        allowsPictureInPicture: Bool = false,
+        gopRingBufferMaxFrames: Int = PsychoFrameConfiguration.defaultGOPRingBufferMaxFrames,
+        gopRingBufferMaxBytes: Int = PsychoFrameConfiguration.defaultGOPRingBufferMaxBytes,
+        viewportDisplayPolicy: ViewportDisplayPolicy = .default,
+        deinterlaceMode: DeinterlaceMode = .off
     ) {
         let raw = decoderPolicy == .forceSoftwareRaw || enabledCapabilities.contains(.rawInterlacedSoftwareDecode)
         self.enabledCapabilities = raw ? enabledCapabilities.union([.rawInterlacedSoftwareDecode]) : enabledCapabilities
         self.decoderPolicy = raw ? .forceSoftwareRaw : .automatic
         self.audioOutputEnabled = audioOutputEnabled
         self.slowMotionAudioPolicy = slowMotionAudioPolicy
+        self.integratesWithSystemMediaControls = integratesWithSystemMediaControls
+        self.allowsPictureInPicture = allowsPictureInPicture
+        self.gopRingBufferMaxFrames = max(1, gopRingBufferMaxFrames)
+        self.gopRingBufferMaxBytes = max(0, gopRingBufferMaxBytes)
+        self.viewportDisplayPolicy = viewportDisplayPolicy
+        self.deinterlaceMode = raw ? .off : deinterlaceMode
     }
 
-    /// Default configuration with every bespoke feature disabled.
+    /// Default configuration with every bespoke feature disabled and system media controls isolated.
     public static let `default` = PsychoFrameConfiguration()
 
     /// Returns whether `capability` is both requested and supported by the active build flavor.
     public func isEnabled(_ capability: PsychoFrameCapability) -> Bool {
         enabledCapabilities.contains(capability)
             && PsychoFrame.supportedCapabilities.contains(capability)
+    }
+
+    /// True when either `.gopRingBuffer` or `.zeroCopyYCbCrFrameTap` (`.frameTap`) is enabled.
+    var ringBufferEnabled: Bool {
+        isEnabled(.gopRingBuffer) || isEnabled(.zeroCopyYCbCrFrameTap)
     }
 }
 

@@ -18,7 +18,8 @@ final class Fixtures: Sendable {
         return url
     }
 
-    func run(_ program: String, _ arguments: [String]) throws {
+    @concurrent
+    func run(_ program: String, _ arguments: [String]) async throws {
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/env")
         process.arguments = [program] + arguments
@@ -31,21 +32,24 @@ final class Fixtures: Sendable {
         }
     }
 
-    func make(_ name: String, _ arguments: [String]) throws -> URL {
-        try run("ffmpeg", ["-loglevel", "error", "-nostdin", "-filter_threads", "1"] + arguments + ["-threads", "1", name])
+    @concurrent
+    func make(_ name: String, _ arguments: [String]) async throws -> URL {
+        try await run("ffmpeg", ["-loglevel", "error", "-nostdin", "-filter_threads", "1"] + arguments + ["-threads", "1", name])
         return directory.appending(path: name)
     }
 
-    func vfr() throws -> URL {
-        try make("vfr.mkv", [
+    @concurrent
+    func vfr() async throws -> URL {
+        try await make("vfr.mkv", [
             "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=0.72",
             "-vf", #"setpts=PTS+2*gte(N\,2)+3*gte(N\,5)"#, "-fps_mode", "vfr",
             "-output_ts_offset", "1.25", "-c:v", "ffv1"
         ])
     }
 
-    func interlaced() throws -> URL {
-        try make("fields.ts", [
+    @concurrent
+    func interlaced() async throws -> URL {
+        try await make("fields.ts", [
             "-f", "lavfi", "-i",
             "nullsrc=size=128x128:rate=50:duration=1,geq=lum='if(mod(N,2),210,32)':cb=100:cr=160,tinterlace=mode=interleave_top,"
                 + "setparams=field_mode=tff:color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=limited",
@@ -54,7 +58,8 @@ final class Fixtures: Sendable {
         ])
     }
 
-    func tracks() throws -> URL {
+    @concurrent
+    func tracks() async throws -> URL {
         let text = "1\n00:00:00,000 --> 00:00:00,500\nOne\n"
         try write("captions.srt", text)
         try write("movie.en.srt", text)
@@ -71,7 +76,7 @@ final class Fixtures: Sendable {
             END=1000
             title=End
             """)
-        let url = try make("movie.mkv", [
+        let url = try await make("movie.mkv", [
             "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24:duration=1",
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1",
             "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=1",
@@ -84,7 +89,7 @@ final class Fixtures: Sendable {
             "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=Signs",
             "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:s:0", "forced+default"
         ])
-        try run("mkvpropedit", [
+        try await run("mkvpropedit", [
             "movie.mkv", "--edit", "track:v1", "--set", "pixel-crop-top=2", "--set", "pixel-crop-bottom=4",
             "--set", "pixel-crop-left=6", "--set", "pixel-crop-right=10",
             "--set", "display-width=192", "--set", "display-height=90",

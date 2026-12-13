@@ -22,7 +22,7 @@ import Testing
     @Test func cropAspectChaptersAndTracks() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let info = try await PsychoFrameTools.probe(.file(fixtures.tracks()))
+        let info = try await PsychoFrameTools.probe(.file(await fixtures.tracks()))
         #expect(info.codedSize == VideoSize(width: 160, height: 96))
         #expect(info.pixelCrop == PixelCrop(top: 2, bottom: 4, left: 6, right: 10))
         #expect(info.sampleAspectRatio == Rational(4, 3))
@@ -57,13 +57,13 @@ import Testing
     @Test func nonZeroStreamStartAndVFRDuration() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let info = try await MediaProber.probe(.file(fixtures.vfr()))
+        let info = try await MediaProber.probe(.file(await fixtures.vfr()))
         #expect(info.codecName == "ffv1")
         #expect(info.timebase == Rational(1, 1_000))
         #expect(info.startTime?.rawPTS == 1_250)
         #expect(info.startTime?.normalizedPTS == 0)
         #expect(info.duration?.milliseconds == 920)
-        let ts = try await MediaProber.probe(.file(fixtures.interlaced()))
+        let ts = try await MediaProber.probe(.file(await fixtures.interlaced()))
         #expect(ts.startTime?.rawPTS == 129_600)
         #expect(ts.timebase == Rational(1, 90_000))
         #expect(ts.duration?.milliseconds == 1_000)
@@ -73,7 +73,7 @@ import Testing
     @Test func cancellationAndFailedOpenAreIsolated() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try fixtures.vfr()
+        let url = try await fixtures.vfr()
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await PsychoFrameTools.probe(.file(url))

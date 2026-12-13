@@ -1,4 +1,6 @@
+import CoreMedia
 import CReelDeps
+import Dispatch
 import ReelEngine
 import Synchronization
 
@@ -20,25 +22,49 @@ final class PlaybackTelemetry: VideoObservation {
         var stream: Stream?
         var frame: FrameMetadata?
         var pipeline: ActivePipelineInfo?
+        var diagnostics: PlaybackDiagnostics?
         var handler: Handler?
+        var colorOverride: ColorOverride?
         var dropped = 0
+        var presentationNanos: [UInt64] = []
     }
 
     let includesFrameDetails: Bool
+    var includesPipelineDiagnostics: Bool { pipelineEnabled }
+
     private let pipelineEnabled: Bool
+    private let clock: (@Sendable () -> CMTime)?
     private let state = Mutex(State())
 
-    init?(_ configuration: PsychoFrameConfiguration) {
+    init?(_ configuration: PsychoFrameConfiguration, clock: (@Sendable () -> CMTime)? = nil) {
         includesFrameDetails = configuration.isEnabled(.frameTelemetry)
         pipelineEnabled = configuration.isEnabled(.pipelineTelemetry)
+        self.clock = pipelineEnabled ? clock : nil
         guard includesFrameDetails || pipelineEnabled else { return nil }
     }
 
     var latest: FrameMetadata? { state.withLock { $0.frame } }
     var pipeline: ActivePipelineInfo? { state.withLock { $0.pipeline } }
+    var diagnostics: PlaybackDiagnostics? { state.withLock { $0.diagnostics } }
 
     func setHandler(_ handler: Handler?) {
         if includesFrameDetails { state.withLock { $0.handler = handler } }
+    }
+
+    func setColorOverride(_ override: ColorOverride?) {
+        state.withLock { state in
+            state.colorOverride = override
+            if pipelineEnabled, let current = state.pipeline, let baseColor = state.frame?.color ?? state.stream?.color {
+                state.pipeline = ActivePipelineInfo(
+                    decoderName: current.decoderName,
+                    isHardwareAccelerated: current.isHardwareAccelerated,
+                    codedSize: current.codedSize,
+                    pixelFormat: current.pixelFormat,
+                    colorSpaceSummary: baseColor.applying(override).summary,
+                    droppedFrames: state.dropped
+                )
+            }
+        }
     }
 
     func started(_ decoder: any VideoDecoding, parameters: CodecParameters, format: VideoFormat) {
@@ -56,12 +82,45 @@ final class PlaybackTelemetry: VideoObservation {
     func presented(_ frame: DecodedFrame) {
         guard let stream = state.withLock({ $0.stream }) else { return }
         let metadata = includesFrameDetails ? metadata(frame, stream: stream) : nil
+        let nowNanos = pipelineEnabled ? DispatchTime.now().uptimeNanoseconds : 0
+        let clockTime = pipelineEnabled ? clock?() : nil
         let handler = state.withLock { state -> Handler? in
             if pipelineEnabled {
+                let effectiveColor = (metadata?.color ?? stream.color).applying(state.colorOverride)
                 state.pipeline = ActivePipelineInfo(
                     decoderName: stream.decoderName, isHardwareAccelerated: stream.hardware,
                     codedSize: VideoSize(width: frame.width, height: frame.height), pixelFormat: frame.pixelFormat,
-                    colorSpaceSummary: (metadata?.color ?? stream.color).summary, droppedFrames: state.dropped
+                    colorSpaceSummary: effectiveColor.summary, droppedFrames: state.dropped
+                )
+                state.presentationNanos.append(nowNanos)
+                let windowStart = nowNanos > 2_000_000_000 ? nowNanos &- 2_000_000_000 : 0
+                while state.presentationNanos.count > 30 || (state.presentationNanos.count > 2 && state.presentationNanos[0] < windowStart) {
+                    state.presentationNanos.removeFirst()
+                }
+                let effectiveFPS: Double
+                if state.presentationNanos.count >= 2,
+                   let first = state.presentationNanos.first,
+                   let last = state.presentationNanos.last,
+                   last > first {
+                    let spanSeconds = Double(last &- first) / 1_000_000_000.0
+                    effectiveFPS = spanSeconds > 0 ? Double(state.presentationNanos.count - 1) / spanSeconds : 0
+                } else {
+                    effectiveFPS = 0
+                }
+                let decodeMs = frame.decodeDurationNanos.map { Double($0) / 1_000_000.0 }
+                    ?? state.diagnostics?.lastDecodeTimeMs
+                    ?? 0
+                let syncOffsetMs: Double
+                if let clockTime, clockTime.isNumeric, frame.presentationTime.isNumeric {
+                    syncOffsetMs = (frame.presentationTime.seconds - clockTime.seconds) * 1_000.0
+                } else {
+                    syncOffsetMs = 0
+                }
+                state.diagnostics = PlaybackDiagnostics(
+                    droppedFrameCount: state.dropped,
+                    lastDecodeTimeMs: decodeMs,
+                    effectiveFPS: effectiveFPS,
+                    avSyncOffsetMs: syncOffsetMs
                 )
             }
             state.frame = metadata
@@ -76,6 +135,11 @@ final class PlaybackTelemetry: VideoObservation {
         state.withLock { state in
             state.dropped += 1
             state.pipeline?.droppedFrames = state.dropped
+            if state.diagnostics != nil {
+                state.diagnostics?.droppedFrameCount = state.dropped
+            } else {
+                state.diagnostics = PlaybackDiagnostics(droppedFrameCount: state.dropped)
+            }
         }
     }
 
@@ -95,6 +159,7 @@ final class PlaybackTelemetry: VideoObservation {
             generation: frame.generation,
             interlaced: details.map { $0.flags & AV_FRAME_FLAG_INTERLACED != 0 } ?? (order != .progressive),
             topFieldFirst: details.map { $0.flags & AV_FRAME_FLAG_TOP_FIELD_FIRST != 0 } ?? (order == .topFirst),
+            fieldOrder: order,
             repeatPict: details.map { Int($0.repeatPict) },
             pictureType: details.map { String(UnicodeScalar(UInt8(bitPattern: av_get_picture_type_char($0.pictureType)))) },
             isKeyframe: details.map { $0.flags & AV_FRAME_FLAG_KEY != 0 } ?? (frame.packetIsKeyframe == true),

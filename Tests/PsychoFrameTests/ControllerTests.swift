@@ -18,7 +18,7 @@ import Testing
         #expect(settings.engineSettings.environment.values["REEL_HOME"] == nil)
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try fixtures.tracks()
+        let url = try await fixtures.tracks()
         let before = try Self.temporaryHomeContents()
         let controller = PsychoFrameController(configuration: settings)
         controller.setFrameMetadataHandler { _ in Issue.record("Disabled callback ran") }
@@ -48,7 +48,7 @@ import Testing
     @Test func concurrentPlayersKeepDecoderAndTelemetryIndependent() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try fixtures.make("movie.mp4", [
+        let url = try await fixtures.make("movie.mp4", [
             "-f", "lavfi", "-i", "testsrc2=size=320x192:rate=30000/1001:duration=2",
             "-c:v", "libx264", "-bf", "3", "-g", "30", "-video_track_timescale", "90000"
         ])
@@ -83,7 +83,7 @@ import Testing
     @Test func variableFrameIntervalsSurviveEnqueueAndSeek() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try fixtures.vfr()
+        let url = try await fixtures.vfr()
         let controller = PsychoFrameController(configuration: .init(
             enabledCapabilities: [.frameTelemetry], decoderPolicy: .forceSoftwareRaw, audioOutputEnabled: false
         ))
@@ -119,9 +119,9 @@ import Testing
     @Test func reopeningOneLayerResetsStateAndRecoversAfterUnsupportedRawVideo() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let first = try fixtures.vfr()
-        let second = try fixtures.interlaced()
-        let unsupported = try fixtures.make("gray.mkv", [
+        let first = try await fixtures.vfr()
+        let second = try await fixtures.interlaced()
+        let unsupported = try await fixtures.make("gray.mkv", [
             "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=24:duration=0.5", "-pix_fmt", "gray", "-c:v", "ffv1"
         ])
         let layer = AVSampleBufferDisplayLayer()
@@ -152,7 +152,7 @@ import Testing
         let player = PsychoFrameController(configuration: .init(
             audioOutputEnabled: false, slowMotionAudioPolicy: policy
         ))
-        try await player.open(.file(fixtures.tracks()))
+        try await player.open(.file(await fixtures.tracks()))
         await player.setRate(0.1)
         await player.play()
         #expect(player.clock.effectiveRate == 0.25)

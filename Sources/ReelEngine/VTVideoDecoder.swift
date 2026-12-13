@@ -30,13 +30,20 @@ public final class VTVideoDecoder: VideoDecoding {
     private let counters = Counters()
     private let requireHardware: Bool
     private let inspect: Bool
+    private let measureTiming: Bool
     /// The last `setRealTime` value, set again on a fresh session.
     private let realTime = Mutex<Bool?>(nil)
     /// A reset happened and no packet was decoded since.
     private let awaitsRunStart = Atomic<Bool>(false)
 
     /// - Parameter requireHardware: fail instead of falling back to Apple's software decoder.
-    public init(format: VideoFormat, requireHardware: Bool = false, inspect: Bool = false, handler: @escaping DecodeHandler) throws {
+    public init(
+        format: VideoFormat,
+        requireHardware: Bool = false,
+        inspect: Bool = false,
+        measureTiming: Bool = false,
+        handler: @escaping DecodeHandler
+    ) throws {
         guard let description = format.formatDescription else {
             throw EngineError.unsupportedCodec("\(format.codecName) has no VideoToolbox format description")
         }
@@ -46,6 +53,7 @@ public final class VTVideoDecoder: VideoDecoding {
         self.handler = handler
         self.requireHardware = requireHardware
         self.inspect = inspect
+        self.measureTiming = measureTiming
         session = Mutex(try VTVideoDecoder.makeSession(description, format: format, requireHardware: requireHardware))
     }
 
@@ -168,6 +176,7 @@ public final class VTVideoDecoder: VideoDecoding {
         let counters = self.counters
         let handler = self.handler
         let keyframe = inspect ? packet.isKeyframe : nil
+        let startedNanos: UInt64? = measureTiming ? DispatchTime.now().uptimeNanoseconds : nil
         let status: OSStatus = try session.withLock { session in
             guard let session else { return kVTInvalidSessionErr }
             // Built inside the lock so the sample shares the session's isolation region.
@@ -185,6 +194,7 @@ public final class VTVideoDecoder: VideoDecoding {
                         decoder: .hardware
                     )
                     frame.packetIsKeyframe = keyframe
+                    if let startedNanos { frame.decodeDurationNanos = DispatchTime.now().uptimeNanoseconds &- startedNanos }
                     handler(.frame(frame))
                 } else if status != noErr {
                     let count = counters.failures.add(1, ordering: .relaxed).newValue

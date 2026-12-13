@@ -7,6 +7,11 @@ import ReelEngine
 public struct VideoSize: Sendable, Hashable {
     public let width: Int
     public let height: Int
+
+    public init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
 }
 
 public struct ColorMetadata: Sendable, Hashable {
@@ -23,6 +28,26 @@ public struct ColorMetadata: Sendable, Hashable {
     public let bitDepth: Int
     public let masteringDisplay: MasteringDisplay?
     public let contentLightLevel: ContentLightLevel?
+
+    public init(
+        primaries: String? = nil,
+        transferFunction: String? = nil,
+        yCbCrMatrix: String? = nil,
+        range: Range = .unspecified,
+        chromaLocation: String? = nil,
+        bitDepth: Int = 8,
+        masteringDisplay: MasteringDisplay? = nil,
+        contentLightLevel: ContentLightLevel? = nil
+    ) {
+        self.primaries = primaries
+        self.transferFunction = transferFunction
+        self.yCbCrMatrix = yCbCrMatrix
+        self.range = range
+        self.chromaLocation = chromaLocation
+        self.bitDepth = bitDepth
+        self.masteringDisplay = masteringDisplay
+        self.contentLightLevel = contentLightLevel
+    }
 
     init(_ color: VideoColor, chroma: AVChromaLocation, depth: Int) {
         let info = color.info
@@ -52,11 +77,17 @@ public struct FrameMetadata: Sendable, Hashable {
     public let generation: UInt64
     public let interlaced: Bool
     public let topFieldFirst: Bool
+    public let fieldOrder: FieldOrder
     /// FFmpeg's extra field count and picture type. VideoToolbox does not expose these.
     public let repeatPict: Int?
     public let pictureType: String?
     public let isKeyframe: Bool
     public let color: ColorMetadata
+
+    /// True when the source frame or stream is flagged interlaced (hosts can suggest enabling deinterlacing).
+    public var isSourceInterlaced: Bool {
+        interlaced || fieldOrder != .progressive
+    }
 }
 
 public struct ActivePipelineInfo: Sendable, Hashable {
@@ -68,4 +99,24 @@ public struct ActivePipelineInfo: Sendable, Hashable {
     public let colorSpaceSummary: String
     /// Decode failures, decoder drops and failed enqueues, excluding seeks and flushes.
     public internal(set) var droppedFrames: Int
+}
+
+/// Live opt-in playback telemetry populated only when `.pipelineTelemetry` is enabled.
+public struct PlaybackDiagnostics: Sendable, Hashable {
+    public var droppedFrameCount: Int
+    public var lastDecodeTimeMs: Double
+    public var effectiveFPS: Double
+    public var avSyncOffsetMs: Double
+
+    public init(
+        droppedFrameCount: Int = 0,
+        lastDecodeTimeMs: Double = 0,
+        effectiveFPS: Double = 0,
+        avSyncOffsetMs: Double = 0
+    ) {
+        self.droppedFrameCount = droppedFrameCount
+        self.lastDecodeTimeMs = lastDecodeTimeMs
+        self.effectiveFPS = effectiveFPS
+        self.avSyncOffsetMs = avSyncOffsetMs
+    }
 }

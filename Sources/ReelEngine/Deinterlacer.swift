@@ -13,7 +13,7 @@ public enum FieldOrder: Sendable, Hashable {
     case bottomFirst
 
     /// From FFmpeg's `AVFieldOrder`: TT and TB show the top field first, BB and BT the bottom one.
-    init(_ order: AVFieldOrder) {
+    package init(_ order: AVFieldOrder) {
         switch order {
         case AV_FIELD_TT, AV_FIELD_TB: self = .topFirst
         case AV_FIELD_BB, AV_FIELD_BT: self = .bottomFirst

@@ -48,7 +48,7 @@ public final class SoftwareVideoDecoder: VideoDecoding {
     /// per thread but the decoding one.
     public var outputDelay: Int { max(0, threadCount - 1) }
 
-    init(parameters: CodecParameters, format: VideoFormat?, threads: Int? = nil, options: Options, handler: @escaping DecodeHandler) throws {
+    package init(parameters: CodecParameters, format: VideoFormat?, threads: Int? = nil, options: Options, handler: @escaping DecodeHandler) throws {
         self.handler = handler
         if options.raw { try SoftwareVideoDecoder.validateRawFormat(parameters) }
         // Open once here so an unsupported codec fails at creation, not on the thread.
@@ -222,9 +222,9 @@ private final class Worker {
     private let options: SoftwareVideoDecoder.Options
     private let channel: SoftwareVideoDecoder.Channel
     private let handler: DecodeHandler
-    /// Generation and output flag of submitted packets, by pts. libavcodec frames carry the pts of
-    /// the packet that produced them.
-    private var pending: [Int64: (generation: UInt64, output: Bool)] = [:]
+    /// Generation, output flag and optional submit timestamp of submitted packets, by pts.
+    /// libavcodec frames carry the pts of the packet that produced them.
+    private var pending: [Int64: (generation: UInt64, output: Bool, startedNanos: UInt64?)] = [:]
     private var lastGeneration: UInt64 = 0
     private var consecutiveFailures = 0
 
@@ -250,7 +250,8 @@ private final class Worker {
     func decode(_ packet: Packet, generation packetGeneration: UInt64, output: Bool) {
         guard let context else { return }
         lastGeneration = packetGeneration
-        if let pts = packet.rawPTS { pending[pts] = (packetGeneration, output) }
+        let startedNanos: UInt64? = options.measureTiming ? DispatchTime.now().uptimeNanoseconds : nil
+        if let pts = packet.rawPTS { pending[pts] = (packetGeneration, output, startedNanos) }
         if pending.count > 512 { pending.removeAll() }
         var status = avcodec_send_packet(context, packet.avPacket)
         if status == reel_averror_eagain() {
@@ -283,7 +284,7 @@ private final class Worker {
         while avcodec_receive_frame(context, frame) >= 0 {
             defer { av_frame_unref(frame) }
             let pts = frame.pointee.pts != reel_av_nopts() ? frame.pointee.pts : frame.pointee.best_effort_timestamp
-            let tag = pending.removeValue(forKey: pts) ?? (lastGeneration, true)
+            let tag = pending.removeValue(forKey: pts) ?? (lastGeneration, true, nil)
             guard tag.output, tag.generation >= channel.generation.load(ordering: .acquiring) else { continue }
             let presentationTime = pts == reel_av_nopts() ? CMTime.invalid : CMTime(value: pts * Int64(timeBase.num), timescale: timeBase.den)
             guard let buffer = convert(frame, generation: tag.generation) else {
@@ -303,6 +304,7 @@ private final class Worker {
                 concealedErrors: frame.pointee.decode_error_flags != 0 || frame.pointee.flags & AV_FRAME_FLAG_CORRUPT != 0
             )
             if options.inspect { decoded.details = FrameDetails(frame, fallback: streamColor) }
+            if let started = tag.startedNanos { decoded.decodeDurationNanos = DispatchTime.now().uptimeNanoseconds &- started }
             handler(.frame(decoded))
         }
     }
@@ -328,7 +330,7 @@ private final class Worker {
 
     /// Takes a buffer from the pool, waiting while the allocation threshold is reached.
     private func takeBuffer(_ pool: CVPixelBufferPool, generation frameGeneration: UInt64) -> CVPixelBuffer? {
-        let auxiliary: [CFString: Any] = [kCVPixelBufferPoolAllocationThresholdKey: SoftwareVideoDecoder.poolAllocationThreshold]
+        let auxiliary: [CFString: Any] = [kCVPixelBufferPoolAllocationThresholdKey: options.poolAllocationThreshold]
         let deadline = ContinuousClock.now + SoftwareVideoDecoder.poolWaitLimit
         while true {
             var buffer: CVPixelBuffer?

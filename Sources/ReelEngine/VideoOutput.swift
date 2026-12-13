@@ -17,6 +17,7 @@ public struct DecodedFrame: Sendable {
     public let concealedErrors: Bool
     package var details: FrameDetails?
     package var packetIsKeyframe: Bool?
+    package var decodeDurationNanos: UInt64?
 
     public init(
         pixelBuffer: CVReadOnlyPixelBuffer, presentationTime: CMTime, duration: CMTime, generation: UInt64,
@@ -188,6 +189,7 @@ public actor VideoOutput {
     /// The receiver left the synchronizer (`detach`); nothing is enqueued or flushed any more.
     public private(set) var isDetached = false
     private var formatCache: (key: FormatKey, description: CMVideoFormatDescription)?
+    private var displayOverrides: DisplayOverrides?
     private let ahead = Mutex<Int>(0)
     private var spaceWaiters: [CheckedContinuation<Void, Never>] = []
     public private(set) var enqueuedCount = 0
@@ -224,6 +226,16 @@ public actor VideoOutput {
     }
 
     public var currentGeneration: UInt64 { generation }
+
+    package func setDisplayOverrides(_ overrides: DisplayOverrides?) async {
+        let normalized = overrides?.isIdentity == true ? nil : overrides
+        guard normalized != displayOverrides else { return }
+        displayOverrides = normalized
+        formatCache = nil
+        if !isDetached {
+            await flush(removingDisplayedImage: false)
+        }
+    }
 
     /// Waits until fewer than `maxFramesAhead` frames are pending, then reserves a slot. Call before
     /// submitting a packet that will produce an output frame; `enqueue` releases the slot.
@@ -311,26 +323,29 @@ public actor VideoOutput {
     /// A ready sample buffer for `frame`, reusing the format description while the pixel buffer
     /// format and colour stay the same.
     func makeSampleBuffer(_ frame: DecodedFrame) throws -> CMReadySampleBuffer<CMSampleBuffer.DynamicContent> {
-        let key = frame.pixelBuffer.withUnsafeBuffer { pixelBuffer in
-            FormatKey(
+        let overrides = displayOverrides
+        return try frame.pixelBuffer.withUnsafeBuffer { source in
+            let pixelBuffer = overrides.flatMap { VideoOutput.applyingOverrides($0, to: source) } ?? source
+            let key = FormatKey(
                 width: CVPixelBufferGetWidth(pixelBuffer),
                 height: CVPixelBufferGetHeight(pixelBuffer),
                 pixelFormat: CVPixelBufferGetPixelFormatType(pixelBuffer),
                 attachments: VideoOutput.colorSignature(pixelBuffer)
             )
+            let description: CMVideoFormatDescription
+            // The key alone is not enough: a software buffer after VideoToolbox ones has the same size,
+            // format and colour but other extensions (CGColorSpace, chroma siting), and a sample
+            // buffer whose description does not match its image fails with -12743.
+            if let cached = formatCache, cached.key == key,
+               CMVideoFormatDescriptionMatchesImageBuffer(cached.description, imageBuffer: pixelBuffer) {
+                description = cached.description
+            } else {
+                description = try VideoOutput.formatDescription(for: pixelBuffer)
+                formatCache = (key, description)
+            }
+            let sample = try VideoOutput.sampleBuffer(pixelBuffer, format: description, time: frame.presentationTime, duration: frame.duration)
+            return CMReadySampleBuffer(fresh: sample)
         }
-        let description: CMVideoFormatDescription
-        // The key alone is not enough: a software buffer after VideoToolbox ones has the same size,
-        // format and colour but other extensions (CGColorSpace, chroma siting), and a sample
-        // buffer whose description does not match its image fails with -12743.
-        if let cached = formatCache, cached.key == key,
-           frame.pixelBuffer.withUnsafeBuffer({ CMVideoFormatDescriptionMatchesImageBuffer(cached.description, imageBuffer: $0) }) {
-            description = cached.description
-        } else {
-            description = try frame.pixelBuffer.withUnsafeBuffer { try VideoOutput.formatDescription(for: $0) }
-            formatCache = (key, description)
-        }
-        return try VideoOutput.readySampleBuffer(frame, format: description)
     }
 
     /// A ready sample buffer carrying the decoded picture with the stream pts.

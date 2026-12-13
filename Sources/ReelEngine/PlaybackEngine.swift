@@ -54,6 +54,10 @@ public actor PlaybackEngine: PlayerEngine {
         public var audioMode: AudioOutput.Mode
         package var embedded = false
         package var rawVideo = false
+        package var integratesWithSystemMediaControls = false
+        package var allowsPictureInPicture = false
+        package var deinterlaceEnabled = true
+        package var ringBufferMaxFrames = 0
         public var environment: ReelEnvironment
         /// The "Hardware decoding" setting.
         public var hardwareDecoding: Bool
@@ -163,11 +167,11 @@ public actor PlaybackEngine: PlayerEngine {
     public nonisolated let configuration: Configuration
 
     private let eventSink: AsyncStream<EngineEvent>.Continuation
-    private let shared = PipelineShared()
+    let shared = PipelineShared()
     var videoObservation: (any VideoObservation)?
     private let displaySleep: DisplaySleep
 
-    private struct VideoSession {
+    struct VideoSession {
         let format: VideoFormat
         var decoder: any VideoDecoding
         /// The VP9 hybrid's software decoder for long exact seeks (D46); nil for other streams.
@@ -180,13 +184,13 @@ public actor PlaybackEngine: PlayerEngine {
         let forced: Bool
     }
 
-    private struct AudioSession {
+    struct AudioSession {
         let thread: AudioDecodeThread
         let streamIndex: Int
         let codec: String
     }
 
-    private struct Session {
+    struct Session {
         let url: URL
         var info: MediaInfo
         let demuxer: Demuxer
@@ -200,9 +204,9 @@ public actor PlaybackEngine: PlayerEngine {
         var thumbnails: ThumbnailGenerator?
     }
 
-    private var session: Session?
-    private var state: PlaybackState = .idle
-    private var generation: UInt64 = 0
+    var session: Session?
+    var state: PlaybackState = .idle
+    var generation: UInt64 = 0
     private var planner: SeekPlanner
     private var forceKeyframePreviewForTesting = false
     /// Tests: the clock time the last in-generation audio restart started at.
@@ -253,11 +257,13 @@ public actor PlaybackEngine: PlayerEngine {
     private var audioRestartsInFlight = 0
     private var stoppingVideo = false
     /// Paused: the video feeder is stopped after the shown frame and restarts on play.
-    private var feederParkedForPause = false
-    private var feederParkTask: Task<Void, Never>?
+    var feederParkedForPause = false
+    var feederParkTask: Task<Void, Never>?
+    /// A cached GOP ring-buffer step moved the clock while paused; resuming play resyncs from here.
+    var steppedFromCache = false
 
     private var feederTask: Task<VideoFeedState, Never>?
-    private var parkedFeed: VideoFeedState?
+    var parkedFeed: VideoFeedState?
     private var presenterTask: Task<Void, Never>?
     private var audioConsumerTask: Task<Void, Never>?
     private var audioFeedTask: Task<Void, Never>?
@@ -304,6 +310,7 @@ public actor PlaybackEngine: PlayerEngine {
         self.configuration = configuration
         synchronizer = AVSampleBufferRenderSynchronizer()
         if configuration.embedded { synchronizer.delaysRateChangeUntilHasSufficientMediaData = false }
+        shared.deinterlaceEnabled.store(configuration.deinterlaceEnabled && !configuration.rawVideo, ordering: .releasing)
         (events, eventSink) = AsyncStream.makeStream(of: EngineEvent.self, bufferingPolicy: .bufferingNewest(4_096))
         (tickerWakes, tickerWakeSink) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         displaySleep = DisplaySleep(enabled: configuration.preventsDisplaySleep)
@@ -331,6 +338,7 @@ public actor PlaybackEngine: PlayerEngine {
     /// renders into a standalone layer that is in no window.
     @MainActor
     public func attach(displayLayer layer: AVSampleBufferDisplayLayer) async {
+        if configuration.embedded { layer.preventsDisplaySleepDuringVideoPlayback = configuration.preventsDisplaySleep }
         let receiver = synchronizer.sampleBufferReceiver(adding: layer.sampleBufferRenderer)
         await installVideoReceiver(receiver, keeping: VideoLayerHolder(layer))
     }
@@ -352,6 +360,7 @@ public actor PlaybackEngine: PlayerEngine {
     @MainActor
     private func attachVideoLayerHolder() async {
         let holder = VideoLayerHolder()
+        if configuration.embedded { holder.layer.preventsDisplaySleepDuringVideoPlayback = configuration.preventsDisplaySleep }
         let receiver = synchronizer.sampleBufferReceiver(adding: holder.layer.sampleBufferRenderer)
         await installVideoReceiver(receiver, keeping: holder)
     }
@@ -360,6 +369,9 @@ public actor PlaybackEngine: PlayerEngine {
         let synchronizer = self.synchronizer
         let output = VideoOutput(receiver: receiver, clock: { MediaTime(synchronizer.currentTime()) ?? .zero })
         await output.setGeneration(generation)
+        if let overrides = shared.displayOverrides.withLock({ $0 }) {
+            await output.setDisplayOverrides(overrides)
+        }
         shared.videoOutput.withLock { $0 = output }
         videoLayer = holder
     }
@@ -749,6 +761,13 @@ public actor PlaybackEngine: PlayerEngine {
         case .ended:
             _ = await beginExact(.exact(session?.start ?? .zero), requestedAt: monotonicNanos(), resume: true)
         case .ready, .paused:
+            if steppedFromCache {
+                steppedFromCache = false
+                if let gen = await beginExact(.exact(currentTime), requestedAt: monotonicNanos(), resume: true) {
+                    _ = await waitForReport(generation: gen, timeout: .seconds(5))
+                }
+                return
+            }
             await resumeParkedFeeder()
             guard state == .ready || state == .paused else { return }
             startPlaying(at: nil)
@@ -1534,7 +1553,9 @@ public actor PlaybackEngine: PlayerEngine {
         var decoder: any VideoDecoding
         if decision.kind == .hardware {
             do {
-                decoder = try VTVideoDecoder(format: format, inspect: options.inspect, handler: handler)
+                decoder = try VTVideoDecoder(
+                    format: format, inspect: options.inspect, measureTiming: options.measureTiming, handler: handler
+                )
             } catch {
                 if decision.reason == .forcedByEnvironment { throw error }
                 decoder = try SoftwareVideoDecoder(parameters: parameters, format: format, options: options, handler: handler)
@@ -1737,6 +1758,7 @@ public actor PlaybackEngine: PlayerEngine {
         feederParkTask?.cancel()
         feederParkTask = nil
         feederParkedForPause = false
+        steppedFromCache = false
         subtitlePresenter.reset(store: nil, videoWidth: 0, videoHeight: 0)
         _ = await stopFeeder()
         parkedFeed = nil
@@ -1801,7 +1823,7 @@ public actor PlaybackEngine: PlayerEngine {
 
     /// Bumps the generation. Work and frames of older generations are dropped from now on; a seek
     /// that had not landed is reported as cancelled.
-    private func nextGeneration() -> UInt64 {
+    func nextGeneration() -> UInt64 {
         generation += 1
         shared.generation.store(generation, ordering: .releasing)
         // A seek restarts at a keyframe, so damage before it no longer holds video back.
@@ -1846,6 +1868,7 @@ public actor PlaybackEngine: PlayerEngine {
     private func beginExact(_ request: SeekRequest, requestedAt: UInt64, resume: Bool?) async -> UInt64? {
         guard let current = session else { return nil }
         let target = clamp(request.target)
+        steppedFromCache = false
         coalescer.cancel()
         backgroundExactTask?.cancel()
         scrubWatchdogTask?.cancel()
@@ -1998,6 +2021,7 @@ public actor PlaybackEngine: PlayerEngine {
     private func beginScrub(_ time: MediaTime, requestedAt: UInt64) async -> UInt64? {
         guard let current = session else { return nil }
         let target = clamp(time)
+        steppedFromCache = false
         backgroundExactTask?.cancel()
         audioResumeTask?.cancel()
         resumeAfterSeek = wantsPlayback(nil)
@@ -2159,7 +2183,7 @@ public actor PlaybackEngine: PlayerEngine {
     }
 
     /// Stops the running feeder and returns the decoder position it reached.
-    private func stopFeeder() async -> VideoFeedState? {
+    func stopFeeder() async -> VideoFeedState? {
         if let task = feederTask {
             task.cancel()
             let state = await task.value
@@ -2602,7 +2626,7 @@ public actor PlaybackEngine: PlayerEngine {
         sendPosition(.ended, at: end)
     }
 
-    private func setState(_ newState: PlaybackState) {
+    func setState(_ newState: PlaybackState) {
         guard newState != state else { return }
         state = newState
         let playing = newState == .playing
@@ -2654,8 +2678,13 @@ public actor PlaybackEngine: PlayerEngine {
                 continue
             }
             var frame = decoded
-            if !raw, Deinterlacer.fieldOrder(of: decoded, stream: fieldOrder) != .progressive, let deinterlacer = Deinterlacer.shared {
+            if shared.deinterlaceEnabled.load(ordering: .acquiring),
+               Deinterlacer.fieldOrder(of: decoded, stream: fieldOrder) != .progressive,
+               let deinterlacer = Deinterlacer.shared {
                 frame = deinterlacer.process(decoded, stream: fieldOrder)
+                frame.details = decoded.details
+                frame.packetIsKeyframe = decoded.packetIsKeyframe
+                frame.decodeDurationNanos = decoded.decodeDurationNanos
             }
             let outcome = await output.enqueue(frame, releasingSlot: false)
             let now = monotonicNanos()

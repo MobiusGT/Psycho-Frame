@@ -1,5 +1,6 @@
 import Foundation
 import ReelCore
+import ReelEngine
 
 /// A local source. Opening and probing never enumerate the parent directory.
 public enum MediaSource: Sendable, Hashable {
@@ -21,6 +22,13 @@ public struct PixelCrop: Sendable, Hashable {
     public let bottom: Int
     public let left: Int
     public let right: Int
+
+    public init(top: Int, bottom: Int, left: Int, right: Int) {
+        self.top = top
+        self.bottom = bottom
+        self.left = left
+        self.right = right
+    }
 
     public static let zero = PixelCrop(top: 0, bottom: 0, left: 0, right: 0)
 }
@@ -80,7 +88,13 @@ public struct MediaProbeResult: Sendable, Hashable {
     public let pixelFormat: String?
     public let bitDepth: Int?
     public let color: ColorMetadata?
+    public let fieldOrder: FieldOrder
     public let chapters: [MediaChapter]
     public let audioTracks: [MediaTrack]
     public let subtitleTracks: [MediaTrack]
+
+    /// True when the probed video stream reports an interlaced field order.
+    public var isSourceInterlaced: Bool {
+        fieldOrder != .progressive
+    }
 }

@@ -61,6 +61,7 @@ public enum MediaProber {
             codecName: primary.codec,
             pixelFormat: video.flatMap { _ in av_get_pix_fmt_name(AVPixelFormat(rawValue: parameters.format)).map { String(cString: $0) } },
             bitDepth: video?.bitDepth, color: color,
+            fieldOrder: video != nil ? FieldOrder(parameters.field_order) : .progressive,
             chapters: try chapters(reader),
             audioTracks: streams.filter { $0.kind == .audio }.map(MediaTrack.init),
             subtitleTracks: streams.filter { $0.kind == .subtitle }.map(MediaTrack.init)

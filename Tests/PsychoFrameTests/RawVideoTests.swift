@@ -18,7 +18,7 @@ import Testing
     @Test func interlacedFieldsAndColorReachTheRendererIntact() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try fixtures.interlaced()
+        let url = try await fixtures.interlaced()
         let controller = player()
         let first = Mutex<FrameMetadata?>(nil)
         controller.setFrameMetadataHandler { metadata in first.withLock { if $0 == nil { $0 = metadata } } }
@@ -65,7 +65,7 @@ import Testing
     @Test func fullRangeH264PreservesBlackAndWhiteCodes() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try fixtures.make("full.mp4", [
+        let url = try await fixtures.make("full.mp4", [
             "-f", "lavfi", "-i", "nullsrc=size=160x128:rate=24:duration=0.75,format=yuv420p,"
                 + "geq=lum='if(lt(X,80),12,249)':cb=171:cr=155,setparams=range=pc",
             "-c:v", "libx264", "-qp", "0", "-color_range", "pc"
@@ -87,7 +87,7 @@ import Testing
     @Test func proResPreserves422Chroma() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try fixtures.make("native.mov", [
+        let url = try await fixtures.make("native.mov", [
             "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24:duration=0.5",
             "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"
         ])
@@ -112,7 +112,7 @@ import Testing
     func nativePlanesAreMetalTextures(_ pixelFormat: String, _ range: String, _ expected: String) async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try fixtures.make("planes.mkv", [
+        let url = try await fixtures.make("planes.mkv", [
             "-f", "lavfi", "-i", "nullsrc=size=128x96:rate=24:duration=0.5,format=\(pixelFormat),geq=lum=119:cb=138:cr=107,setparams=range=\(range)",
             "-pix_fmt", pixelFormat, "-color_range", range, "-c:v", "ffv1"
         ])

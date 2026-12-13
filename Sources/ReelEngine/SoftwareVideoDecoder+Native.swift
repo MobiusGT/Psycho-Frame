@@ -3,9 +3,23 @@ import CReelDeps
 import ReelCore
 
 extension SoftwareVideoDecoder {
-    struct Options: Sendable {
-        var raw = false
-        var inspect = false
+    package struct Options: Sendable {
+        package var raw = false
+        package var inspect = false
+        package var poolAllocationThreshold: Int = SoftwareVideoDecoder.poolAllocationThreshold
+        package var measureTiming = false
+
+        package init(
+            raw: Bool = false,
+            inspect: Bool = false,
+            poolAllocationThreshold: Int = SoftwareVideoDecoder.poolAllocationThreshold,
+            measureTiming: Bool = false
+        ) {
+            self.raw = raw
+            self.inspect = inspect
+            self.poolAllocationThreshold = poolAllocationThreshold
+            self.measureTiming = measureTiming
+        }
     }
 
     public convenience init(parameters: CodecParameters, format: VideoFormat?, threads: Int? = nil, handler: @escaping DecodeHandler) throws {
