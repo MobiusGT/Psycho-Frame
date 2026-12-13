@@ -1,0 +1,86 @@
+import Foundation
+import ReelCore
+
+/// A local source. Opening and probing never enumerate the parent directory.
+public enum MediaSource: Sendable, Hashable {
+    case file(URL)
+
+    var url: URL {
+        get throws {
+            switch self {
+            case .file(let url):
+                guard url.isFileURL else { throw EngineError.openFailed("A local file URL is required") }
+                return url
+            }
+        }
+    }
+}
+
+public struct PixelCrop: Sendable, Hashable {
+    public let top: Int
+    public let bottom: Int
+    public let left: Int
+    public let right: Int
+
+    public static let zero = PixelCrop(top: 0, bottom: 0, left: 0, right: 0)
+}
+
+public struct MediaChapter: Sendable, Hashable {
+    public let id: Int64
+    public let title: String?
+    public let start: RationalTime
+    public let end: RationalTime?
+}
+
+public struct MediaTrack: Sendable, Hashable {
+    public let streamIndex: Int
+    public let languageCode: String?
+    public let title: String?
+    public let codec: String
+    public let channelLayout: String?
+    public let channels: Int?
+    public let sampleRate: Int?
+    public let isForced: Bool
+    public let isDefault: Bool
+    public let isHearingImpaired: Bool
+    public let timebase: Rational
+
+    init(_ stream: StreamInfo) {
+        streamIndex = stream.index
+        languageCode = stream.language
+        title = stream.title
+        codec = stream.codec
+        channelLayout = stream.audio?.channelLayout
+        channels = stream.audio?.channels
+        sampleRate = stream.audio?.sampleRate
+        isForced = stream.isForced
+        isDefault = stream.isDefault
+        isHearingImpaired = stream.isHearingImpaired
+        timebase = stream.timeBase
+    }
+}
+
+/// The primary video stream (or primary audio stream in an audio-only file) and container metadata.
+public struct MediaProbeResult: Sendable, Hashable {
+    public let formatName: String
+    public let streamIndex: Int
+    public let codedSize: VideoSize?
+    /// Square-pixel dimensions after crop, sample aspect and display matrix rotation.
+    public let displaySize: VideoSize?
+    public let sampleAspectRatio: Rational?
+    public let displayAspectRatio: Rational?
+    public let pixelCrop: PixelCrop
+    public let timebase: Rational
+    public let nominalFrameRate: Rational?
+    public let averageFrameRate: Rational?
+    public let startTime: RationalTime?
+    public let duration: RationalTime?
+    public let estimatedFrameCount: Int64?
+    public let codecName: String
+    public let pixelFormat: String?
+    public let bitDepth: Int?
+    public let color: ColorMetadata?
+    public let chapters: [MediaChapter]
+    public let audioTracks: [MediaTrack]
+    public let subtitleTracks: [MediaTrack]
+}

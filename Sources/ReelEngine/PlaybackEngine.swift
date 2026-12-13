@@ -52,6 +52,8 @@ public actor PlaybackEngine: PlayerEngine {
         /// `.playback` attaches an audible audio renderer (the app); `.headless` attaches none
         /// unless `REEL_ALLOW_AUDIO=1`, and then a silent one.
         public var audioMode: AudioOutput.Mode
+        package var embedded = false
+        package var rawVideo = false
         public var environment: ReelEnvironment
         /// The "Hardware decoding" setting.
         public var hardwareDecoding: Bool
@@ -162,6 +164,7 @@ public actor PlaybackEngine: PlayerEngine {
 
     private let eventSink: AsyncStream<EngineEvent>.Continuation
     private let shared = PipelineShared()
+    var videoObservation: (any VideoObservation)?
     private let displaySleep: DisplaySleep
 
     private struct VideoSession {
@@ -300,6 +303,7 @@ public actor PlaybackEngine: PlayerEngine {
     public init(configuration: Configuration = .playback) {
         self.configuration = configuration
         synchronizer = AVSampleBufferRenderSynchronizer()
+        if configuration.embedded { synchronizer.delaysRateChangeUntilHasSufficientMediaData = false }
         (events, eventSink) = AsyncStream.makeStream(of: EngineEvent.self, bufferingPolicy: .bufferingNewest(4_096))
         (tickerWakes, tickerWakeSink) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         displaySleep = DisplaySleep(enabled: configuration.preventsDisplaySleep)
@@ -430,6 +434,7 @@ public actor PlaybackEngine: PlayerEngine {
     public var storedRange: ClosedRange<MediaTime>? { session?.demuxer.store.storedRange }
     /// Presentation time of the first video frame.
     public var startTime: MediaTime { session?.start ?? .zero }
+    package var videoStartPTS: Int64? { session?.demuxer.videoParameters?.startPTS }
 
     /// True when an audio renderer is attached (never in tests or reelctl without REEL_ALLOW_AUDIO=1).
     var hasAudioOutput: Bool { shared.audioOutput.withLock { $0 != nil } }
@@ -481,23 +486,13 @@ public actor PlaybackEngine: PlayerEngine {
             info.videoDecoder = video?.decoder.kind
         }
         audioFailure = nil
-        let audio = info.audioStreamIndex.flatMap { makeAudioSession(demuxer, streamIndex: $0) }
+        let videoOnly = configuration.embedded && configuration.audioMode == .headless && video != nil
+        let audio = videoOnly ? nil : info.audioStreamIndex.flatMap { makeAudioSession(demuxer, streamIndex: $0) }
         if video == nil, audio == nil {
             demuxer.stop()
             try fail(EngineError.noPlayableStream, url: url)
         }
-        if audio != nil, shared.audioOutput.withLock({ $0 }) == nil,
-           let output = AudioOutput.attach(to: synchronizer, mode: configuration.audioMode, environment: configuration.environment) {
-            // Attached before the first enqueue, so the clock follows the audio device.
-            await output.setVolume(volume)
-            await output.setMuted(muted)
-            shared.audioOutput.withLock { $0 = output }
-            audioEventsTask = Task { [weak self] in
-                for await event in output.events {
-                    await self?.handleAudioEvent(event)
-                }
-            }
-        }
+        if audio != nil { await attachAudioIfNeeded() }
         if shared.videoOutput.withLock({ $0 }) == nil {
             await attachVideoLayerHolder()
         }
@@ -505,6 +500,7 @@ public actor PlaybackEngine: PlayerEngine {
         let start = demuxer.keyframeIndex.first?.pts ?? demuxer.store.storedKeyframes.first ?? info.startTime ?? .zero
         var tracks = TrackState(info: info, external: external)
         tracks.selectedAudio = audio?.streamIndex
+        if configuration.embedded { tracks.selectedSubtitle = .off }
         let subtitles = SubtitleTrackStore()
         session = Session(
             url: url, info: info, demuxer: demuxer, video: video, audio: audio, start: start,
@@ -531,7 +527,7 @@ public actor PlaybackEngine: PlayerEngine {
         if let generation = await beginExact(.exact(start), requestedAt: monotonicNanos(), resume: false) {
             _ = await waitForReport(generation: generation, timeout: .seconds(5))
         }
-        startBackgroundWork()
+        if !configuration.embedded { startBackgroundWork() }
         applySubtitleSelection()
         return info
     }
@@ -792,7 +788,40 @@ public actor PlaybackEngine: PlayerEngine {
         await shared.audioOutput.withLock({ $0 })?.setVolume(self.volume)
     }
 
+    private func attachAudioIfNeeded() async {
+        if configuration.embedded, muted || configuration.audioMode == .headless { return }
+        if shared.audioOutput.withLock({ $0 }) == nil,
+           let output = AudioOutput.attach(to: synchronizer, mode: configuration.audioMode,
+                                           environment: configuration.environment, sharedRoute: !configuration.embedded) {
+            // Attached before the first enqueue, so the clock follows the audio device.
+            await output.setVolume(volume)
+            await output.setMuted(muted)
+            shared.audioOutput.withLock { $0 = output }
+            audioEventsTask = Task { [weak self] in
+                for await event in output.events {
+                    await self?.handleAudioEvent(event)
+                }
+            }
+        }
+    }
+
     public func setMuted(_ muted: Bool) async {
+        if configuration.embedded, configuration.audioMode == .headless { return }
+        if configuration.embedded, self.muted != muted {
+            self.muted = muted
+            if muted {
+                audioEventsTask?.cancel()
+                let output = shared.audioOutput.withLock { current in
+                    defer { current = nil }
+                    return current
+                }
+                await output?.detach(from: synchronizer)
+            } else if session?.audio != nil {
+                await attachAudioIfNeeded()
+                await restartAudio()
+            }
+            return
+        }
         self.muted = muted
         await shared.audioOutput.withLock({ $0 })?.setMuted(muted)
     }
@@ -815,6 +844,9 @@ public actor PlaybackEngine: PlayerEngine {
         // Set before the first suspension, so an open or a second close cannot start on an engine that is closing.
         closed = true
         await closeSession()
+        if configuration.embedded, let output = shared.videoOutput.withLock({ $0 }) {
+            await output.detach(from: synchronizer)
+        }
         timeEvents.cancel()
         tickerTask?.cancel()
         tickerTask = nil
@@ -1484,7 +1516,7 @@ public actor PlaybackEngine: PlayerEngine {
         let orderer = PresentationOrderer()
         let credits = FrameCredits(limit: VideoOutput.maxFramesAhead)
         let (frames, sink) = AsyncStream.makeStream(of: DecodedFrame.self)
-        let handler = PlaybackEngine.decodeHandler(shared: shared, orderer: orderer, credits: credits, sink: sink, counters: counters)
+        let handler = PlaybackEngine.decodeHandler(shared: shared, orderer: orderer, credits: credits, sink: sink, counters: counters, observation: videoObservation)
 
         let environment = configuration.environment
         var support = HardwareDecodeSupport.none
@@ -1498,17 +1530,18 @@ public actor PlaybackEngine: PlayerEngine {
         let policy = DecoderPolicy(environment: environment, hardwareEnabled: configuration.hardwareDecoding, support: support)
         let traits = VideoStreamTraits(codec: format.codecName, bitDepth: format.bitDepth, chroma: PlaybackEngine.chroma(parameters))
         let decision = policy.decide(for: traits)
+        let options = softwareOptions
         var decoder: any VideoDecoding
         if decision.kind == .hardware {
             do {
-                decoder = try VTVideoDecoder(format: format, handler: handler)
+                decoder = try VTVideoDecoder(format: format, inspect: options.inspect, handler: handler)
             } catch {
                 if decision.reason == .forcedByEnvironment { throw error }
-                decoder = try SoftwareVideoDecoder(parameters: parameters, format: format, handler: handler)
+                decoder = try SoftwareVideoDecoder(parameters: parameters, format: format, options: options, handler: handler)
                 eventSink.yield(.decoderChanged(.software, reason: "VideoToolbox session failed: \(error)"))
             }
         } else {
-            decoder = try SoftwareVideoDecoder(parameters: parameters, format: format, handler: handler)
+            decoder = try SoftwareVideoDecoder(parameters: parameters, format: format, options: options, handler: handler)
         }
         // VP9 hybrid (D46): a second, software decoder for long exact seeks, with more threads
         // than playback needs, since nothing else decodes while a seek is in flight.
@@ -1517,7 +1550,7 @@ public actor PlaybackEngine: PlayerEngine {
             hybrid = try? SoftwareVideoDecoder(
                 parameters: parameters,
                 format: format,
-                threads: PlaybackEngine.hybridThreads,
+                threads: PlaybackEngine.hybridThreads, options: options,
                 handler: handler
             )
         }
@@ -1540,8 +1573,10 @@ public actor PlaybackEngine: PlayerEngine {
         )
         presenterTask?.cancel()
         let fieldOrder = format.fieldOrder
-        presenterTask = Task.detached(priority: .userInitiated) { [shared, weak self] in
-            await PlaybackEngine.present(frames: frames, credits: credits, fieldOrder: fieldOrder, shared: shared, engine: self)
+        videoObservation?.started(decoder, parameters: parameters, format: format)
+        presenterTask = Task.detached(priority: .userInitiated) { [shared, videoObservation, weak self] in
+            await PlaybackEngine.present(frames: frames, credits: credits, fieldOrder: fieldOrder, shared: shared,
+                                         engine: self, raw: options.raw, observation: videoObservation)
         }
         return VideoSession(
             format: format,
@@ -1570,7 +1605,8 @@ public actor PlaybackEngine: PlayerEngine {
         orderer: PresentationOrderer,
         credits: FrameCredits,
         sink: AsyncStream<DecodedFrame>.Continuation,
-        counters: EngineCounters? = nil
+        counters: EngineCounters? = nil,
+        observation: (any VideoObservation)? = nil
     ) -> DecodeHandler {
         { event in
             switch event {
@@ -1587,6 +1623,7 @@ public actor PlaybackEngine: PlayerEngine {
                 }
                 orderer.receive(frame).forEach { sink.yield($0) }
             case .failed(let pts, let generation, let status, let count):
+                if let observation, shared.isCurrent(generation) { observation.dropped() }
                 trace("decode failed g\(generation) at \(MediaTime(pts)?.description ?? "-"): status \(status), \(count) in a row")
                 orderer.fail(pts).forEach { sink.yield($0) }
                 credits.release(generation: generation)
@@ -1598,6 +1635,7 @@ public actor PlaybackEngine: PlayerEngine {
                 }
                 shared.failureHandler.withLock { $0 }?.call((generation, count, status))
             case .dropped(let pts, let generation):
+                if let observation, shared.isCurrent(generation) { observation.dropped() }
                 guard generation >= shared.currentGeneration else { return }
                 trace("decoder dropped the frame at \(MediaTime(pts)?.description ?? "-")")
                 orderer.fail(pts).forEach { sink.yield($0) }
@@ -1678,6 +1716,9 @@ public actor PlaybackEngine: PlayerEngine {
         guard let current = session else { return }
         sendPosition(.closed)
         _ = nextGeneration()
+        // A feeder draining at EOF can be waiting for a pool buffer held by the paused renderer.
+        current.video?.decoder.cancel(olderThan: generation)
+        current.video?.hybrid?.cancel(olderThan: generation)
         coalescer.cancel()
         for task in [audioFeedTask, backgroundExactTask, audioResumeTask, scrubWatchdogTask, subtitleFeedTask, subtitleLoadTask, bitmapBackfillTask] {
             task?.cancel()
@@ -1897,9 +1938,11 @@ public actor PlaybackEngine: PlayerEngine {
                 )
             }
             video.orderer.reset()
-            // A software run of the hybrid needs credits for every frame its threads hold back.
-            let hybridCredits = plan.decoder == .software ? video.hybrid.map { $0.outputDelay + 2 } : nil
-            video.credits.reset(generation: generation, limit: hybridCredits)
+            // Frame threads hold packets before codec reordering can produce even the first frame.
+            // Keep the usual presentation budget available beyond that delay, including non-hybrid seeks.
+            let software = video.hybrid ?? (video.decoder as? SoftwareVideoDecoder)
+            let delay = plan.decoder == .software ? software?.outputDelay ?? 0 : 0
+            video.credits.reset(generation: generation, limit: VideoOutput.maxFramesAhead + delay)
             shared.run.withLock { $0 = run }
             await prepareOutputs(generation: generation)
             guard generation == self.generation else { return generation }
@@ -2273,7 +2316,8 @@ public actor PlaybackEngine: PlayerEngine {
 
     /// Step 7: resume once audio is primed (or there is none, or it takes too long).
     private func resumeWhenAudioPrimed(generation landed: UInt64, at time: MediaTime) {
-        let needsAudio = session?.audio != nil && !shared.audioEnded.load(ordering: .acquiring)
+        let needsAudio = (!configuration.embedded || hasAudioOutput)
+            && session?.audio != nil && !shared.audioEnded.load(ordering: .acquiring)
         if !needsAudio || shared.audioPrimedGeneration.load(ordering: .acquiring) == landed {
             startPlaying(at: time)
             return
@@ -2381,8 +2425,8 @@ public actor PlaybackEngine: PlayerEngine {
         // Bad data in a stream VideoToolbox has decoded is damage: the feeder skips to the next
         // keyframe (section 7.10) and the hardware decoder stays.
         if status == kVTVideoDecoderBadDataErr, shared.goodFrames.load(ordering: .relaxed) > 0 { return }
-        let handler = PlaybackEngine.decodeHandler(shared: shared, orderer: video.orderer, credits: video.credits, sink: video.sink, counters: counters)
-        guard let software = try? SoftwareVideoDecoder(parameters: parameters, format: video.format, handler: handler) else { return }
+        let handler = PlaybackEngine.decodeHandler(shared: shared, orderer: video.orderer, credits: video.credits, sink: video.sink, counters: counters, observation: videoObservation)
+        guard let software = try? SoftwareVideoDecoder(parameters: parameters, format: video.format, options: softwareOptions, handler: handler) else { return }
         _ = await stopFeeder()
         parkedFeed = nil
         video.decoder.invalidate()
@@ -2391,6 +2435,7 @@ public actor PlaybackEngine: PlayerEngine {
         // libavcodec follows in-band format changes itself.
         shared.formatDecoders.withLock { $0?.invalidateAll(); $0 = nil }
         shared.tileCheck.withLock { $0 = nil }
+        videoObservation?.started(software, parameters: parameters, format: video.format)
         video.decoder = software
         video.profile.decoder = .software
         video.profile.hybridSoftwareSeeks = false
@@ -2600,23 +2645,27 @@ public actor PlaybackEngine: PlayerEngine {
         credits: FrameCredits,
         fieldOrder: FieldOrder,
         shared: PipelineShared,
-        engine: PlaybackEngine?
+        engine: PlaybackEngine?,
+        raw: Bool,
+        observation: (any VideoObservation)?
     ) async {
         for await decoded in frames {
             guard shared.isCurrent(decoded.generation), let output = shared.videoOutput.withLock({ $0 }) else {
                 continue
             }
             var frame = decoded
-            if Deinterlacer.fieldOrder(of: decoded, stream: fieldOrder) != .progressive, let deinterlacer = Deinterlacer.shared {
+            if !raw, Deinterlacer.fieldOrder(of: decoded, stream: fieldOrder) != .progressive, let deinterlacer = Deinterlacer.shared {
                 frame = deinterlacer.process(decoded, stream: fieldOrder)
             }
             let outcome = await output.enqueue(frame, releasingSlot: false)
             let now = monotonicNanos()
             credits.release(generation: frame.generation)
             guard outcome == .enqueued || outcome == .enqueuedWithDecodeFailures else {
+                if let observation, case .failed = outcome, shared.isCurrent(frame.generation) { observation.dropped() }
                 if case .failed(let reason) = outcome { trace("frame \(MediaTime(frame.presentationTime)?.description ?? "-") not enqueued: \(reason)") }
                 continue
             }
+            if let observation, shared.isCurrent(frame.generation) { observation.presented(decoded) }
             let landing = shared.recordPresented(frame, at: now)
             shared.frameObserver.withLock { $0 }?.call(frame)
             if let landing, let engine { await engine.handleLanding(landing) }

@@ -48,8 +48,9 @@ public final class SoftwareVideoDecoder: VideoDecoding {
     /// per thread but the decoding one.
     public var outputDelay: Int { max(0, threadCount - 1) }
 
-    public init(parameters: CodecParameters, format: VideoFormat?, threads: Int? = nil, handler: @escaping DecodeHandler) throws {
+    init(parameters: CodecParameters, format: VideoFormat?, threads: Int? = nil, options: Options, handler: @escaping DecodeHandler) throws {
         self.handler = handler
+        if options.raw { try SoftwareVideoDecoder.validateRawFormat(parameters) }
         // Open once here so an unsupported codec fails at creation, not on the thread.
         let threadCount = threads ?? SoftwareVideoDecoder.performanceCoreCount
         self.threadCount = threadCount
@@ -61,7 +62,7 @@ public final class SoftwareVideoDecoder: VideoDecoding {
         let thread = Thread { [channel, handler] in
             let worker: Worker
             do {
-                worker = try Worker(parameters: parameters, format: format, threads: threadCount, channel: channel, handler: handler)
+                worker = try Worker(parameters: parameters, format: format, threads: threadCount, options: options, channel: channel, handler: handler)
             } catch {
                 channel.stopped.store(true, ordering: .releasing)
                 return
@@ -218,6 +219,7 @@ private final class Worker {
     private var poolKey: (width: Int, height: Int, format: OSType)?
     private let timeBase: AVRational
     private let streamColor: VideoColor
+    private let options: SoftwareVideoDecoder.Options
     private let channel: SoftwareVideoDecoder.Channel
     private let handler: DecodeHandler
     /// Generation and output flag of submitted packets, by pts. libavcodec frames carry the pts of
@@ -226,12 +228,16 @@ private final class Worker {
     private var lastGeneration: UInt64 = 0
     private var consecutiveFailures = 0
 
-    init(parameters: CodecParameters, format: VideoFormat?, threads: Int, channel: SoftwareVideoDecoder.Channel, handler: @escaping DecodeHandler) throws {
+    init(
+        parameters: CodecParameters, format: VideoFormat?, threads: Int, options: SoftwareVideoDecoder.Options,
+        channel: SoftwareVideoDecoder.Channel, handler: @escaping DecodeHandler
+    ) throws {
         context = try SoftwareVideoDecoder.openCodecContext(parameters: parameters.pointer, threads: threads, extradata: format?.convertedConfigurationRecord)
         frame = av_frame_alloc()
         timeBase = AVRational(num: parameters.timeBase.num, den: parameters.timeBase.den)
         streamColor = format?.color ?? VideoColor(codecParameters: parameters.pointer)
         self.channel = channel
+        self.options = options
         self.handler = handler
     }
 
@@ -276,7 +282,7 @@ private final class Worker {
         guard let context, let frame else { return }
         while avcodec_receive_frame(context, frame) >= 0 {
             defer { av_frame_unref(frame) }
-            let pts = frame.pointee.best_effort_timestamp != reel_av_nopts() ? frame.pointee.best_effort_timestamp : frame.pointee.pts
+            let pts = frame.pointee.pts != reel_av_nopts() ? frame.pointee.pts : frame.pointee.best_effort_timestamp
             let tag = pending.removeValue(forKey: pts) ?? (lastGeneration, true)
             guard tag.output, tag.generation >= channel.generation.load(ordering: .acquiring) else { continue }
             let presentationTime = pts == reel_av_nopts() ? CMTime.invalid : CMTime(value: pts * Int64(timeBase.num), timescale: timeBase.den)
@@ -288,15 +294,16 @@ private final class Worker {
             consecutiveFailures = 0
             let duration = frame.pointee.duration > 0
                 ? CMTime(value: frame.pointee.duration * Int64(timeBase.num), timescale: timeBase.den) : CMTime.invalid
-            handler(.frame(DecodedFrame(
+            var decoded = DecodedFrame(
                 pixelBuffer: CVReadOnlyPixelBuffer(fresh: buffer),
                 presentationTime: presentationTime,
                 duration: duration,
                 generation: tag.generation,
                 decoder: .software,
-                // AV_FRAME_FLAG_CORRUPT is (1 << 0) in libavutil/frame.h; the macro is not imported.
-                concealedErrors: frame.pointee.decode_error_flags != 0 || frame.pointee.flags & 1 != 0
-            )))
+                concealedErrors: frame.pointee.decode_error_flags != 0 || frame.pointee.flags & AV_FRAME_FLAG_CORRUPT != 0
+            )
+            if options.inspect { decoded.details = FrameDetails(frame, fallback: streamColor) }
+            handler(.frame(decoded))
         }
     }
 
@@ -345,19 +352,26 @@ private final class Worker {
         let sourceFormat = AVPixelFormat(rawValue: frame.pointee.format)
         let depth = av_pix_fmt_desc_get(sourceFormat).map { Int($0.pointee.comp.0.depth) } ?? 8
         let color = VideoColor(frame: frame).filling(from: streamColor)
-        let fullRange = color.isFullRange || sourceFormat == AV_PIX_FMT_YUVJ420P
-        let targetFormat = depth > 8 ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12
-        let cvFormat = VTVideoDecoder.outputPixelFormat(bitDepth: depth, fullRange: fullRange)
+        let input = options.raw ? SoftwareVideoDecoder.packingSource(sourceFormat) : sourceFormat
+        let fullRange = color.isFullRange || input != sourceFormat || sourceFormat == AV_PIX_FMT_YUVJ420P
+        let (targetFormat, cvFormat): (AVPixelFormat, OSType)
+        if options.raw {
+            guard let layout = SoftwareVideoDecoder.nativeLayout(sourceFormat, depth: depth, full: fullRange) else { return nil }
+            (targetFormat, cvFormat) = layout
+        } else {
+            targetFormat = depth > 8 ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12
+            cvFormat = VTVideoDecoder.outputPixelFormat(bitDepth: depth, fullRange: fullRange)
+        }
         guard width > 0, height > 0, let pool = makePool(width: width, height: height, format: cvFormat),
               let buffer = takeBuffer(pool, generation: frameGeneration) else { return nil }
         scaler = sws_getCachedContext(
             scaler,
-            Int32(width), Int32(height), sourceFormat,
+            Int32(width), Int32(height), input,
             Int32(width), Int32(height), targetFormat,
             Int32(SWS_BILINEAR.rawValue), nil, nil, nil
         )
         guard let scaler else { return nil }
-        CVPixelBufferLockBaseAddress(buffer, [])
+        guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         var destination: [UnsafeMutablePointer<UInt8>?] = [
             CVPixelBufferGetBaseAddressOfPlane(buffer, 0)?.assumingMemoryBound(to: UInt8.self),
@@ -377,12 +391,10 @@ private final class Worker {
         let rows = sws_scale(scaler, source, sourceStride, 0, Int32(height), &destination, &destinationStride)
         guard rows > 0 else { return nil }
         color.attach(to: buffer, width: width, height: height)
-        // AV_FRAME_FLAG_INTERLACED (1 << 3) and AV_FRAME_FLAG_TOP_FIELD_FIRST (1 << 4); the macros
-        // are not imported. The deinterlacer reads these per frame.
-        let interlaced = frame.pointee.flags & (1 << 3) != 0
+        let interlaced = frame.pointee.flags & AV_FRAME_FLAG_INTERLACED != 0
         CVBufferSetAttachment(buffer, kCVImageBufferFieldCountKey, (interlaced ? 2 : 1) as CFNumber, .shouldPropagate)
         if interlaced {
-            let detail = frame.pointee.flags & (1 << 4) != 0 ? kCVImageBufferFieldDetailTemporalTopFirst : kCVImageBufferFieldDetailTemporalBottomFirst
+            let detail = frame.pointee.flags & AV_FRAME_FLAG_TOP_FIELD_FIRST != 0 ? kCVImageBufferFieldDetailTemporalTopFirst : kCVImageBufferFieldDetailTemporalBottomFirst
             CVBufferSetAttachment(buffer, kCVImageBufferFieldDetailKey, detail, .shouldPropagate)
         } else {
             CVBufferRemoveAttachment(buffer, kCVImageBufferFieldDetailKey)

@@ -54,7 +54,7 @@ public actor AudioOutput {
 
     private let continuation: AsyncStream<Event>.Continuation
     private let renderer: AVSampleBufferAudioRenderer
-    private let receiver: AVSampleBufferAudioRenderer.Receiver
+    private var receiver: AVSampleBufferAudioRenderer.Receiver?
     private let eventTask: Task<Void, Never>
     private var volume: Double = VolumeCurve.firstRunVolume
     private var muted = false
@@ -65,7 +65,8 @@ public actor AudioOutput {
     public static func attach(
         to synchronizer: AVSampleBufferRenderSynchronizer,
         mode: Mode,
-        environment: ReelEnvironment = ReelEnvironment()
+        environment: ReelEnvironment = ReelEnvironment(),
+        sharedRoute: Bool = true
     ) -> AudioOutput? {
         let decision = attachDecision(
             mode: mode,
@@ -73,6 +74,7 @@ public actor AudioOutput {
             isTestProcess: isTestProcess(environment: environment.values)
         )
         guard decision != .none else { return nil }
+        if !sharedRoute { return AudioOutput.make(synchronizer: synchronizer, decision: decision, deviceUID: nil).0 }
         let (output, result) = AudioOutput.make(synchronizer: synchronizer, decision: decision, deviceUID: preferredOutputDevice)
         report(result)
         routing.withLock { state in
@@ -235,6 +237,7 @@ public actor AudioOutput {
 
     /// Enqueues one buffer, suspending under back-pressure. A suggested flush is reported on `events`.
     public func enqueue(_ buffer: DecodedAudioBuffer) async -> EnqueueOutcome {
+        guard let receiver else { return .cancelledDueToFlush }
         do {
             let result = try await receiver.enqueue(buffer.sampleBuffer)
             return outcome(of: result)
@@ -245,17 +248,18 @@ public actor AudioOutput {
 
     /// Enqueues without waiting for room (for priming after a seek).
     public func enqueueImmediately(_ buffer: DecodedAudioBuffer) -> EnqueueOutcome {
-        outcome(of: receiver.enqueueImmediately(buffer.sampleBuffer))
+        guard let receiver else { return .cancelledDueToFlush }
+        return outcome(of: receiver.enqueueImmediately(buffer.sampleBuffer))
     }
 
     /// Drops everything enqueued (seek, device change).
     public func flush() {
-        receiver.flush()
+        receiver?.flush()
     }
 
     /// Drops enqueued audio from `time` on, keeping what plays before it.
     public func flush(from time: MediaTime) async -> Bool {
-        await receiver.flush(fromSourceTime: CMTime(value: time.microseconds, timescale: 1_000_000))
+        await receiver?.flush(fromSourceTime: CMTime(value: time.microseconds, timescale: 1_000_000)) ?? false
     }
 
     /// Volume 0 to 100 on the mpv scale.
@@ -271,9 +275,20 @@ public actor AudioOutput {
 
     /// Flushes and finishes `events`.
     public func stop() {
-        receiver.flush()
+        receiver?.flush()
         eventTask.cancel()
         continuation.finish()
+    }
+
+    /// Without an audio receiver the synchronizer follows the host clock for slow video.
+    func detach(from synchronizer: AVSampleBufferRenderSynchronizer) async {
+        guard let receiver else { return }
+        stop()
+        self.receiver = nil
+        // removeReceiver takes a sending argument. Flushing cancels outstanding enqueues and
+        // the actor relinquishes its only receiver before suspension, as in VideoOutput.detach.
+        nonisolated(unsafe) let owned = receiver
+        _ = await synchronizer.removeReceiver(owned, at: .invalid)
     }
 
     private func apply() {

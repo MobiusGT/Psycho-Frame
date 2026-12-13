@@ -65,6 +65,7 @@ let package = Package(
         // Local headless verification harness (not exported as a SwiftPM product).
         .executableTarget(name: "reelctl", dependencies: ["ReelEngine", "ReelCore", "PsychoFrameDeps"]),
         .testTarget(name: "ReelCoreTests", dependencies: ["ReelCore"]),
+        .testTarget(name: "PsychoFrameTests", dependencies: ["PsychoFrame", "ReelEngine", "ReelCore"]),
         .testTarget(
             name: "ReelEngineTests",
             dependencies: ["ReelEngine", "ReelCore", "PsychoFrameDeps", "ReelObjCSupport", "ReelObjCTestSupport"]

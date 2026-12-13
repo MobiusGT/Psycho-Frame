@@ -64,6 +64,8 @@ Stop immediately and report to the user if any of these occur:
 
 ## 7. Local Work Log Schema (`/.llm-work-log.md`)
 
+Create a clean local Git checkpoint commit at every milestone boundary. Batch opposite-provider audits after the core engine milestones, closer to project completion.
+
 Maintain a local, untracked `/.llm-work-log.md` at the repo root (gitignored via `.gitignore`). Append one row per milestone or reviewable checkpoint using this exact Markdown table schema:
 
 ```markdown

@@ -12,12 +12,14 @@ public final class CodecParameters: @unchecked Sendable {
     private let raw: UnsafeMutablePointer<AVCodecParameters>
     public let streamIndex: Int
     public let timeBase: Rational
+    package let startPTS: Int64?
 
     init(copying stream: UnsafePointer<AVStream>) throws {
         guard let raw = avcodec_parameters_alloc() else { throw FFmpegError(code: reel_averror(ENOMEM), operation: "avcodec_parameters_alloc") }
         self.raw = raw
         streamIndex = Int(stream.pointee.index)
         timeBase = Rational(stream.pointee.time_base.num, stream.pointee.time_base.den)
+        startPTS = stream.pointee.start_time == reel_av_nopts() ? nil : stream.pointee.start_time
         try FFmpegError.check(avcodec_parameters_copy(raw, stream.pointee.codecpar), "avcodec_parameters_copy")
     }
 
@@ -71,19 +73,19 @@ public final class MediaSource {
 
     /// - Parameter preferredVideoStream: the video stream to select (Ctrl+Cmd+V), when it exists.
     /// - Parameter interrupt: makes blocking FFmpeg calls give up (section 7.10).
-    public init(url: URL, preferredVideoStream: Int? = nil, interrupt: ReadInterrupt? = nil) throws {
+    public init(url: URL, preferredVideoStream: Int? = nil, interrupt: ReadInterrupt? = nil, trackLog: Bool = true) throws {
         self.url = url
         self.interrupt = interrupt
-        var context = try MediaSource.openContext(url: url, limited: true, interrupt: interrupt)
+        var context = try MediaSource.openContext(url: url, limited: true, interrupt: interrupt, trackLog: trackLog)
         if !MediaSource.hasParameters(context) {
             // A stream still lacks parameters: retry once with FFmpeg's default probing.
             var limitedContext: UnsafeMutablePointer<AVFormatContext>? = context
-            reopenErrors = FFmpegLogTap.untrack(Int(bitPattern: context))
+            if trackLog { reopenErrors = FFmpegLogTap.untrack(Int(bitPattern: context)) }
             avformat_close_input(&limitedContext)
-            context = try MediaSource.openContext(url: url, limited: false, interrupt: interrupt)
+            context = try MediaSource.openContext(url: url, limited: false, interrupt: interrupt, trackLog: trackLog)
         }
         self.context = context
-        logKey = Int(bitPattern: context)
+        logKey = trackLog ? Int(bitPattern: context) : nil
         let streams = MediaSource.streams(context)
         let videos = streams.filter { stream in
             stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO
@@ -106,7 +108,7 @@ public final class MediaSource {
         avformat_close_input(&context)
     }
 
-    private static func openContext(url: URL, limited: Bool, interrupt: ReadInterrupt?) throws -> UnsafeMutablePointer<AVFormatContext> {
+    private static func openContext(url: URL, limited: Bool, interrupt: ReadInterrupt?, trackLog: Bool) throws -> UnsafeMutablePointer<AVFormatContext> {
         var options: OpaquePointer?
         defer { av_dict_free(&options) }
         if limited {
@@ -119,18 +121,18 @@ public final class MediaSource {
         if let interrupt { allocated.pointee.interrupt_callback = interrupt.callback }
         // Counted from the start: probing may read past damage the playback reads never log.
         let key = Int(bitPattern: allocated)
-        FFmpegLogTap.track(key)
+        if trackLog { FFmpegLogTap.track(key) }
         // avformat_open_input frees a caller-allocated context when it fails.
         var context: UnsafeMutablePointer<AVFormatContext>? = allocated
         let path = url.path(percentEncoded: false)
         let status = avformat_open_input(&context, path, nil, &options)
         guard status >= 0, let context else {
-            FFmpegLogTap.untrack(key)
+            if trackLog { FFmpegLogTap.untrack(key) }
             throw MediaSource.openError(code: status, operation: "avformat_open_input", url: url, interrupt: interrupt)
         }
         let infoStatus = avformat_find_stream_info(context, nil)
         if infoStatus < 0 {
-            FFmpegLogTap.untrack(key)
+            if trackLog { FFmpegLogTap.untrack(key) }
             let format = MediaSource.formatName(context)
             var failed: UnsafeMutablePointer<AVFormatContext>? = context
             avformat_close_input(&failed)
@@ -221,7 +223,7 @@ public final class MediaSource {
         }
     }
 
-    var formatContext: UnsafeMutablePointer<AVFormatContext>? { context }
+    package var formatContext: UnsafeMutablePointer<AVFormatContext>? { context }
 
     public var streamCount: Int { Int(context?.pointee.nb_streams ?? 0) }
 

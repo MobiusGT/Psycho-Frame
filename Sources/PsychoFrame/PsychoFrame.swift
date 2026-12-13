@@ -17,6 +17,7 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     case externalAudioSync
     case videoTSCatalog
     case pipelineTelemetry
+    case frameTelemetry
     case exactPTSAudioPeaks
     case backgroundKeyframeThumbnailStrip
     case headlessLumaFrameChecksum
@@ -27,14 +28,40 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     }
 }
 
-/// Top-level configuration placeholder for Psycho Frame's opt-in modularity contract.
-/// Detailed per-feature configuration options are added incrementally in M2+.
-public struct PsychoFrameConfiguration: Sendable, Hashable {
-    /// Capabilities explicitly opted into by the host application. Empty by default (zero cost).
-    public var enabledCapabilities: Set<PsychoFrameCapability>
+public enum DecoderPolicy: Sendable, Hashable {
+    case automatic
+    /// Decode with libavcodec, preserving fields and native YCbCr samples.
+    case forceSoftwareRaw
+}
 
-    public init(enabledCapabilities: Set<PsychoFrameCapability> = []) {
-        self.enabledCapabilities = enabledCapabilities
+public enum SlowMotionAudioPolicy: Sendable, Hashable {
+    case pitchCorrected
+    case muteBelow(Double)
+
+    func mutes(at rate: Double) -> Bool {
+        if case .muteBelow(let threshold) = self { return rate < threshold }
+        return false
+    }
+}
+
+/// Immutable settings for one embedded player. Either raw opt-in enables the same pipeline.
+public struct PsychoFrameConfiguration: Sendable, Hashable {
+    public let enabledCapabilities: Set<PsychoFrameCapability>
+    public let decoderPolicy: DecoderPolicy
+    public let audioOutputEnabled: Bool
+    public let slowMotionAudioPolicy: SlowMotionAudioPolicy
+
+    public init(
+        enabledCapabilities: Set<PsychoFrameCapability> = [],
+        decoderPolicy: DecoderPolicy = .automatic,
+        audioOutputEnabled: Bool = true,
+        slowMotionAudioPolicy: SlowMotionAudioPolicy = .pitchCorrected
+    ) {
+        let raw = decoderPolicy == .forceSoftwareRaw || enabledCapabilities.contains(.rawInterlacedSoftwareDecode)
+        self.enabledCapabilities = raw ? enabledCapabilities.union([.rawInterlacedSoftwareDecode]) : enabledCapabilities
+        self.decoderPolicy = raw ? .forceSoftwareRaw : .automatic
+        self.audioOutputEnabled = audioOutputEnabled
+        self.slowMotionAudioPolicy = slowMotionAudioPolicy
     }
 
     /// Default configuration with every bespoke feature disabled.

@@ -1,0 +1,40 @@
+import AVFoundation
+import ReelCore
+import ReelEngine
+
+/// Clock queries don't invalidate observers of the controller's coarse state.
+@MainActor
+public final class PlaybackClock {
+    private weak var engine: PlaybackEngine?
+    private(set) var origin: CMTime = .zero
+
+    public var rawTime: CMTime { engine?.synchronizer.currentTime() ?? .zero }
+    public var currentTime: CMTime { CMTimeSubtract(rawTime, origin) }
+    public var mediaTime: MediaTime? { engine == nil ? nil : MediaTime(currentTime) }
+    public var effectiveRate: Float { engine?.synchronizer.rate ?? 0 }
+    public var generation: UInt64 { get async { await engine?.currentGeneration ?? 0 } }
+
+    /// Convert a host-clock reading using the current synchronizer rate and anchor.
+    public func time(atHostTime host: CMTime) -> CMTime {
+        guard let engine else { return .invalid }
+        let time = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: engine.synchronizer.timebase)
+        return CMTimeSubtract(time, origin)
+    }
+
+    /// Pull-driven observation. No timer or producer task runs between requests.
+    public func times(every interval: Duration = .milliseconds(100)) -> AsyncStream<MediaTime> {
+        AsyncStream(unfolding: { [weak self] in
+            do {
+                try await Task.sleep(for: max(.milliseconds(1), interval))
+                return await self?.mediaTime
+            } catch {
+                return nil
+            }
+        })
+    }
+
+    func bind(_ engine: PlaybackEngine?, origin: CMTime = .zero) {
+        self.engine = engine
+        self.origin = origin
+    }
+}

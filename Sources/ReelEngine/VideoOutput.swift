@@ -15,6 +15,8 @@ public struct DecodedFrame: Sendable {
     /// The decoder found errors in this frame's data and concealed them (libavcodec's
     /// `decode_error_flags` or `AV_FRAME_FLAG_CORRUPT`): damage that still produced a picture.
     public let concealedErrors: Bool
+    package var details: FrameDetails?
+    package var packetIsKeyframe: Bool?
 
     public init(
         pixelBuffer: CVReadOnlyPixelBuffer, presentationTime: CMTime, duration: CMTime, generation: UInt64,
