@@ -5,6 +5,13 @@ import ReelCore
 import ReelEngine
 
 extension PsychoFrameController {
+    /// Unmounts the viewport and closes playback. Use `close()` alone to keep
+    /// the surface mounted for another open.
+    public func teardown() async {
+        viewportHost?.detach()
+        await close()
+    }
+
     /// Current pure `ViewportGeometry` snapshot for the open video, or `nil` when no video is open.
     public var viewportGeometry: ViewportGeometry? {
         guard let video = mediaInfo?.videoStream?.video, video.width > 0, video.height > 0 else { return nil }
@@ -73,7 +80,9 @@ extension PsychoFrameController {
         let filter: CALayerContentsFilter = viewportDisplayPolicy.scalingFilter == .nearest ? .nearest : .linear
         layer.magnificationFilter = filter
         layer.minificationFilter = filter
-        layer.videoGravity = .resizeAspect
+        // The viewport already fits the clean aperture and SAR exactly once.
+        layer.videoGravity = viewportHost == nil ? .resizeAspect : .resize
+        viewportHost?.applyFilter(filter)
     }
 
     func scheduleDisplayOverridesSync(reapplyPausedFrame: Bool) {

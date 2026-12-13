@@ -15,7 +15,11 @@ public final class PsychoFrameController {
     public internal(set) var tracks: TrackState?
     public private(set) var rate: Double = 1
     public private(set) var packetIndex: VideoPacketIndex?
-    public internal(set) var videoContentRect: CGRect = .zero
+    public internal(set) var videoContentRect: CGRect = .zero {
+        didSet {
+            if oldValue != videoContentRect { viewportHost?.alignLayers() }
+        }
+    }
     public private(set) var sourceFieldOrder: FieldOrder = .progressive
     public private(set) var deinterlaceMode: DeinterlaceMode
     public internal(set) var activeLiveASSSlot: LiveASSSlot = .primary
@@ -59,6 +63,8 @@ public final class PsychoFrameController {
     @ObservationIgnored private var events: Task<Void, Never>?
     @ObservationIgnored var opening: Task<OpenPayload, Error>?
     @ObservationIgnored weak var displayLayer: AVSampleBufferDisplayLayer?
+    @ObservationIgnored weak var viewportHost: ViewportHostView?
+    @ObservationIgnored weak var sessionDisplayLayer: AVSampleBufferDisplayLayer?
     @ObservationIgnored var ringBuffer: GOPRingBuffer?
     @ObservationIgnored var activeFrameRawPTS: Int64?
     @ObservationIgnored var sourcePixelCrop: PixelCrop = .zero
@@ -125,7 +131,7 @@ public final class PsychoFrameController {
     /// Attach before open. Without a layer, Reel renders to its windowless target.
     public func attach(displayLayer: AVSampleBufferDisplayLayer) {
         self.displayLayer = displayLayer
-        if viewportContainerSize == .zero, displayLayer.bounds.width > 0, displayLayer.bounds.height > 0 {
+        if viewportHost == nil, viewportContainerSize == .zero, displayLayer.bounds.width > 0, displayLayer.bounds.height > 0 {
             viewportContainerSize = displayLayer.bounds.size
         }
         applyLayerDisplayPolicy()
@@ -221,13 +227,17 @@ public final class PsychoFrameController {
         playbackState = .opening
 
         let wantsPacketIndex = configuration.isEnabled(.packetIndex)
-        let task = Task { [displayLayer, rate, configuration] () throws -> OpenPayload in
+        // Supply the engine's single windowless target ourselves so a late viewport
+        // can adopt the very same renderer, including queued and paused samples.
+        let targetLayer = displayLayer ?? AVSampleBufferDisplayLayer()
+        sessionDisplayLayer = targetLayer
+        let task = Task { [rate, configuration] () throws -> OpenPayload in
             _ = await pending?.result
             await previous?.close()
             try Task.checkCancellation()
             let target = try source.resolveOpenTarget(dvdCSSLibraryPath: configuration.dvdCSSLibraryPath)
             try Task.checkCancellation()
-            if let displayLayer { await player.attach(displayLayer: displayLayer) }
+            await player.attach(displayLayer: targetLayer)
             if let telemetry { await player.setVideoObservation(telemetry) }
             await player.setMuted(configuration.slowMotionAudioPolicy.mutes(at: rate))
             await player.setRate(rate)
@@ -319,6 +329,7 @@ public final class PsychoFrameController {
             if engine === player {
                 opening = nil
                 engine = nil
+                sessionDisplayLayer = nil
                 activeSource = nil
                 observation = nil
                 ringBuffer?.evictAll()
@@ -449,6 +460,7 @@ public final class PsychoFrameController {
         displayOverrideSyncTask?.cancel()
         displayOverrideSyncTask = nil
         engine = nil
+        sessionDisplayLayer = nil
         activeSource = nil
         observation?.setHandler(nil)
         observation = nil

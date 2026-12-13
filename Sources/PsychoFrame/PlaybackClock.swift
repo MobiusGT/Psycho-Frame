@@ -22,6 +22,27 @@ public final class PlaybackClock {
     }
 
     /// Pull-driven observation. No timer or producer task runs between requests.
+    ///
+    /// Keep ticks local to a SwiftUI leaf. Pass only the clock to that view,
+    /// mount it while media is open and let SwiftUI cancel its task on removal.
+    /// The parent and viewport never read the leaf's state.
+    ///
+    /// ```swift
+    /// struct Timecode: View {
+    ///     let clock: PlaybackClock
+    ///     @State private var seconds = 0.0
+    ///
+    ///     var body: some View {
+    ///         Text(seconds, format: .number.precision(.fractionLength(3)))
+    ///             .monospacedDigit()
+    ///             .task(id: ObjectIdentifier(clock)) {
+    ///                 for await time in clock.times(every: .milliseconds(33)) {
+    ///                     seconds = time.seconds
+    ///                 }
+    ///             }
+    ///     }
+    /// }
+    /// ```
     public func times(every interval: Duration = .milliseconds(100)) -> AsyncStream<MediaTime> {
         AsyncStream(unfolding: { [weak self] in
             do {

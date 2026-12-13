@@ -27,8 +27,12 @@ final class SubtitleOverlayHost {
         container.addSublayer(contentLayer)
     }
 
+    // A viewport sizes the overlay to the fitted video itself. Keep the outer
+    // size for libass raster selection, and place the bitmap in local bounds.
+    var viewportSize: CGSize?
+
     var containerSize: CGSize {
-        container?.bounds.size ?? .zero
+        viewportSize ?? container?.bounds.size ?? .zero
     }
 
     var backingScale: CGFloat {
@@ -73,7 +77,7 @@ final class SubtitleOverlayHost {
             return
         }
 
-        let contentRect = geometry?.videoContentRect(in: bounds.size) ?? bounds
+        let contentRect = viewportSize == nil ? geometry?.videoContentRect(in: bounds.size) ?? bounds : bounds
         guard contentRect.width > 0, contentRect.height > 0 else {
             contentLayer.contents = nil
             contentLayer.isHidden = true
