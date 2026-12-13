@@ -31,8 +31,9 @@ extension PsychoFrameTools {
         } else {
             guard ["mkv", "mov", "mp4"].contains(ext) else { throw ClipExportError.unsupportedFormat(ext) }
             let files = FileManager.default
-            guard !files.fileExists(atPath: destinationURL.path) else {
-                throw ClipExportError.destinationExists(destinationURL.path)
+            let destPath = destinationURL.path(percentEncoded: false)
+            guard !files.fileExists(atPath: destPath) else {
+                throw ClipExportError.destinationExists(destPath)
             }
             let folder = destinationURL.deletingLastPathComponent()
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -54,6 +55,7 @@ extension PsychoFrameTools {
         guard let input = reader.formatContext, let primary = reader.videoStreamIndex ?? reader.audioStreamIndex,
               let main = reader.stream(primary) else { throw EngineError.noPlayableStream }
         let base = main.pointee.time_base
+        guard base.num > 0, base.den > 0 else { throw EngineError.noPlayableStream }
         let origin = main.pointee.start_time == reel_av_nopts()
             ? reader.startTime ?? .zero
             : MediaTime(value: main.pointee.start_time, timeBaseNum: base.num, timeBaseDen: base.den)
@@ -66,10 +68,11 @@ extension PsychoFrameTools {
         defer { avformat_free_context(output) }
         try FFmpegError.check(av_dict_copy(&output.pointee.metadata, input.pointee.metadata, 0), "container metadata")
         for index in 0..<reader.streamCount {
-            guard let source = reader.stream(index), let dest = avformat_new_stream(output, nil) else {
+            guard let source = reader.stream(index), let sourceCodecPar = source.pointee.codecpar,
+                  let dest = avformat_new_stream(output, nil) else {
                 throw ClipExportError.exportFailed("Cannot copy stream \(index)")
             }
-            try FFmpegError.check(avcodec_parameters_copy(dest.pointee.codecpar, source.pointee.codecpar), "copy codec")
+            try FFmpegError.check(avcodec_parameters_copy(dest.pointee.codecpar, sourceCodecPar), "copy codec")
             dest.pointee.codecpar.pointee.codec_tag = 0
             dest.pointee.time_base = source.pointee.time_base
             dest.pointee.disposition = source.pointee.disposition
@@ -92,11 +95,14 @@ extension PsychoFrameTools {
             try Task.checkCancellation()
             let status = av_read_frame(input, packet)
             if status == reel_averror_eof() { break }
+            if status == reel_averror_eagain() { continue }
             try FFmpegError.check(status, "clip packet")
             defer { av_packet_unref(packet) }
             let index = Int(packet.pointee.stream_index)
-            guard let stream = reader.stream(index), let dest = output.pointee.streams[index] else { continue }
+            guard index >= 0, index < Int(output.pointee.nb_streams),
+                  let stream = reader.stream(index), let dest = output.pointee.streams[index] else { continue }
             let tb = stream.pointee.time_base
+            guard tb.num > 0, tb.den > 0 else { continue }
             let stamp = packet.pointee.pts == reel_av_nopts() ? packet.pointee.dts : packet.pointee.pts
             guard stamp != reel_av_nopts() else { continue }
             let time = MediaTime(value: stamp, timeBaseNum: tb.num, timeBaseDen: tb.den)

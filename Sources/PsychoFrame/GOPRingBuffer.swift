@@ -70,8 +70,7 @@ final class GOPRingBuffer: @unchecked Sendable {
             let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: queue)
             self.pressureSource = source
             source.setEventHandler { @Sendable [weak self] in
-                guard let self else { return }
-                let flags = source.data
+                guard let self, let flags = self.pressureSource?.data else { return }
                 if flags.contains(.critical) {
                     self.handleMemoryPressure(.critical)
                 } else if flags.contains(.warning) {
@@ -326,6 +325,9 @@ enum GOPWindowDecoder {
     }
 
     private static func decodeSynchronously(_ request: Request, interrupt: ReadInterrupt) throws -> Result {
+        guard request.timebase.num > 0, request.timebase.den > 0 else {
+            throw EngineError.noPlayableStream
+        }
         let keyMedia = MediaTime(value: request.keyframePTS, timeBaseNum: request.timebase.num, timeBaseDen: request.timebase.den)
         let endMedia = MediaTime(value: request.windowEndPTS, timeBaseNum: request.timebase.num, timeBaseDen: request.timebase.den)
 

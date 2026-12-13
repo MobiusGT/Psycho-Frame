@@ -91,7 +91,7 @@ private let isolatedASSMessageHandler: reel_ass_message_handler = { level, messa
 /// down tracks, renderer, and library in strict libass destruction order.
 private final class ASSContext {
     let library: OpaquePointer
-    var renderer: OpaquePointer
+    var renderer: OpaquePointer?
     let sink = IsolatedASSMessageSink()
     let defaultFamily: String
 
@@ -113,13 +113,16 @@ private final class ASSContext {
         }
         self.library = lib
         self.renderer = ren
-        self.defaultFamily = Self.resolveDrawableFallbackFamily()
+        self.defaultFamily = Self.cachedFallbackFamily
         configureBaseRenderer()
     }
 
     deinit {
         freeAllTracks()
-        ass_renderer_done(renderer)
+        if let renderer {
+            ass_renderer_done(renderer)
+            self.renderer = nil
+        }
         ass_library_done(library)
         free(defaultStyleName)
         free(defaultStyleFont)
@@ -143,7 +146,10 @@ private final class ASSContext {
     }
 
     func recreateRenderer() throws {
-        ass_renderer_done(renderer)
+        if let existing = renderer {
+            ass_renderer_done(existing)
+            renderer = nil
+        }
         guard let ren = ass_renderer_init(library) else {
             throw SubtitleError.rendererUnavailable
         }
@@ -151,17 +157,15 @@ private final class ASSContext {
         configureBaseRenderer()
     }
 
-    func clearFontsAndRebuildRenderer() throws {
+    func clearFontsAndTracks() {
         // libass contract: all ASS_Track and ASS_Renderer instances associated with the library
         // must be released before ass_clear_fonts().
         freeAllTracks()
-        ass_renderer_done(renderer)
-        ass_clear_fonts(library)
-        guard let ren = ass_renderer_init(library) else {
-            throw SubtitleError.rendererUnavailable
+        if let existing = renderer {
+            ass_renderer_done(existing)
+            renderer = nil
         }
-        renderer = ren
-        configureBaseRenderer()
+        ass_clear_fonts(library)
     }
 
     func addMemoryFont(name: String, data: Data) {
@@ -228,6 +232,7 @@ private final class ASSContext {
     }
 
     func applyStyleMode(usesDefaultStyle: Bool, track: UnsafeMutablePointer<ASS_Track>) {
+        guard let renderer else { return }
         if !usesDefaultStyle {
             // Pure ASS/SSA fidelity: zero style overrides, exact PlayRes/LayoutRes/vector/karaoke/CJK.
             ass_set_selective_style_override_enabled(renderer, Int32(ASS_OVERRIDE_DEFAULT.rawValue))
@@ -271,6 +276,7 @@ private final class ASSContext {
     }
 
     private func configureBaseRenderer() {
+        guard let renderer else { return }
         withSink {
             defaultFamily.withCString { family in
                 ass_set_fonts(renderer, nil, family, Int32(ASS_FONTPROVIDER_CORETEXT.rawValue), nil, 1)
@@ -282,6 +288,9 @@ private final class ASSContext {
             ass_set_use_margins(renderer, 0)
         }
     }
+
+    /// Cached once per process (system fonts checked purely in memory; zero disk writes).
+    private static let cachedFallbackFamily: String = resolveDrawableFallbackFamily()
 
     /// Selects a drawable system fallback family strictly in memory (zero disk writes, never touches
     /// `REEL_HOME` or `PingFangFaces` disk cache).
@@ -369,9 +378,29 @@ actor PsychoFrameSubtitleEngine {
     private var singleTrackCache: SingleTrackCache?
     private var liveParseCount = 0
 
-    init(referenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits) throws {
+    @concurrent
+    static func make(
+        referenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits,
+        activeSlot: LiveASSSlot = .primary,
+        visibility: SubtitleVisibility = SubtitleVisibility(embedded: true, liveOverride: true)
+    ) async throws -> PsychoFrameSubtitleEngine {
+        try Task.checkCancellation()
+        return try PsychoFrameSubtitleEngine(
+            referenceWhiteNits: referenceWhiteNits,
+            activeSlot: activeSlot,
+            visibility: visibility
+        )
+    }
+
+    init(
+        referenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits,
+        activeSlot: LiveASSSlot = .primary,
+        visibility: SubtitleVisibility = SubtitleVisibility(embedded: true, liveOverride: true)
+    ) throws {
         self.context = try ASSContext()
         self.referenceWhiteNits = referenceWhiteNits
+        self.activeSlot = activeSlot
+        self.visibility = visibility
     }
 
     // MARK: - Live Dual-Slot ASS Overrides
@@ -425,9 +454,11 @@ actor PsychoFrameSubtitleEngine {
 
     func registerFonts(_ fonts: [(name: String, data: Data)]) throws {
         guard !fonts.isEmpty else { return }
+        for (name, data) in fonts where data.isEmpty {
+            throw SubtitleError.emptyFontData(name)
+        }
         var replacedExisting = false
         for (name, data) in fonts {
-            guard !data.isEmpty else { throw SubtitleError.emptyFontData(name) }
             if let existingIdx = registeredFonts.firstIndex(where: { $0.name == name }) {
                 registeredFonts[existingIdx] = FontEntry(name: name, data: data)
                 replacedExisting = true
@@ -696,7 +727,7 @@ actor PsychoFrameSubtitleEngine {
     }
 
     private func rebuildLibraryPreservingTracks() throws {
-        try context.clearFontsAndRebuildRenderer()
+        context.clearFontsAndTracks()
         for font in embeddedFonts {
             context.addMemoryFont(name: font.name, data: font.data)
         }
@@ -722,6 +753,7 @@ actor PsychoFrameSubtitleEngine {
         usesDefaultStyle: Bool,
         track: UnsafeMutablePointer<ASS_Track>
     ) {
+        guard let renderer = context.renderer else { return }
         let desired = AppliedRendererConfig(
             renderWidth: renderW,
             renderHeight: renderH,
@@ -732,13 +764,13 @@ actor PsychoFrameSubtitleEngine {
         guard desired != appliedConfig else { return }
         appliedConfig = desired
         context.withSink {
-            ass_set_frame_size(context.renderer, Int32(renderW), Int32(renderH))
-            ass_set_storage_size(context.renderer, Int32(storageW), Int32(storageH))
-            ass_set_margins(context.renderer, 0, 0, 0, 0)
-            ass_set_use_margins(context.renderer, 0)
-            ass_set_pixel_aspect(context.renderer, 1.0)
-            ass_set_font_scale(context.renderer, 1.0)
-            ass_set_line_position(context.renderer, 0.0)
+            ass_set_frame_size(renderer, Int32(renderW), Int32(renderH))
+            ass_set_storage_size(renderer, Int32(storageW), Int32(storageH))
+            ass_set_margins(renderer, 0, 0, 0, 0)
+            ass_set_use_margins(renderer, 0)
+            ass_set_pixel_aspect(renderer, 1.0)
+            ass_set_font_scale(renderer, 1.0)
+            ass_set_line_position(renderer, 0.0)
             context.applyStyleMode(usesDefaultStyle: usesDefaultStyle, track: track)
         }
     }
@@ -772,8 +804,10 @@ actor PsychoFrameSubtitleEngine {
             track: track
         )
         var changed: Int32 = 0
-        let images: UnsafeMutablePointer<ASS_Image>? = context.withSink {
-            ass_render_frame(context.renderer, track, timestampMs, &changed)
+        let images: UnsafeMutablePointer<ASS_Image>? = context.renderer.flatMap { renderer in
+            context.withSink {
+                ass_render_frame(renderer, track, timestampMs, &changed)
+            }
         }
         let trackAddress = Int(bitPattern: track)
 

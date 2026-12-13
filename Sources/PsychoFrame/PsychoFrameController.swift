@@ -82,11 +82,14 @@ public final class PsychoFrameController {
     @ObservationIgnored var syncRevision: UInt64 = 0
     @ObservationIgnored var subtitleCompositor: (any SubtitleFrameCompositor)?
     @ObservationIgnored var subtitleEngine: PsychoFrameSubtitleEngine?
+    @ObservationIgnored var subtitleEngineCreationTask: Task<PsychoFrameSubtitleEngine, Error>?
     @ObservationIgnored var subtitleLayerHost: SubtitleOverlayHost?
     @ObservationIgnored var subtitleRefreshTask: Task<Void, Never>?
     @ObservationIgnored var subtitlePlaybackTask: Task<Void, Never>?
+    @ObservationIgnored var subtitlePlaybackLoopID: UInt64 = 0
     @ObservationIgnored var subtitleRevision: UInt64 = 0
     @ObservationIgnored var subtitleRenderGeneration: UInt64 = 0
+    @ObservationIgnored var subtitleCompletedGeneration: UInt64 = 0
     @ObservationIgnored var loadedEmbeddedFontSource: MediaSource?
     @ObservationIgnored var lastSubtitleOverlay: RenderedSubtitleOutput?
     @ObservationIgnored var peakTask: Task<Void, Never>?
@@ -114,6 +117,7 @@ public final class PsychoFrameController {
         burstPlayer?.stop()
         events?.cancel()
         displayOverrideSyncTask?.cancel()
+        subtitleEngineCreationTask?.cancel()
         subtitleRefreshTask?.cancel()
         subtitlePlaybackTask?.cancel()
         subtitleLayerHost?.detach()
@@ -322,15 +326,25 @@ public final class PsychoFrameController {
             guard engine === player else { throw CancellationError() }
             listen(to: player)
             refreshPeaks()
-            await prepareSubtitlesAfterOpen()
+            await prepareSubtitlesAfterOpen(for: player)
+            guard engine === player else { throw CancellationError() }
+            try Task.checkCancellation()
             await syncFollowers(force: true)
+            guard engine === player else { throw CancellationError() }
             return info
         } catch {
             if engine === player {
+                resetTimeline()
+                _ = resetSubtitlesSynchronously()
                 opening = nil
+                events?.cancel()
+                events = nil
+                displayOverrideSyncTask?.cancel()
+                displayOverrideSyncTask = nil
                 engine = nil
                 sessionDisplayLayer = nil
                 activeSource = nil
+                observation?.setHandler(nil)
                 observation = nil
                 ringBuffer?.evictAll()
                 ringBuffer = nil
@@ -339,7 +353,11 @@ public final class PsychoFrameController {
                 sourceFieldOrder = .progressive
                 sourcePixelCrop = .zero
                 activeFrameRawPTS = nil
+                lastSyncedDisplayOverrides = nil
                 videoContentRect = .zero
+                clock.bind(nil)
+                mediaInfo = nil
+                tracks = nil
                 playbackState = error is CancellationError ? .idle : .failed
                 await player.close()
             }
@@ -448,7 +466,8 @@ public final class PsychoFrameController {
 
     public func close() async {
         resetTimeline()
-        await resetSubtitlesOnClose()
+        let subEngineToReset = resetSubtitlesSynchronously()
+        let subRevision = subtitleRevision
         let linked = followers
         followers.removeAll()
         let player = engine
@@ -477,6 +496,12 @@ public final class PsychoFrameController {
         mediaInfo = nil
         tracks = nil
         playbackState = .idle
+        if let subEngineToReset {
+            try? await subEngineToReset.setEmbeddedTrack(nil)
+            if subtitleRevision == subRevision {
+                try? await subEngineToReset.setEmbeddedFonts([])
+            }
+        }
         _ = await pending?.result
         await player?.close()
         for link in linked { await link.controller?.pause() }
@@ -503,6 +528,8 @@ public final class PsychoFrameController {
                     if self.engine === player { self.applyEngineTrackState(selection) }
                 case .ended:
                     if await player.playbackState == .ended, self.engine === player {
+                        self.playbackState = .ended
+                        self.stopSubtitlePlaybackLoop()
                         if let session = self.activeRange {
                             await self.rangeEnded(session)
                         } else {

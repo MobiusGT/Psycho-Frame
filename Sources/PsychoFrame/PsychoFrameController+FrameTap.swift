@@ -47,6 +47,8 @@ extension PsychoFrameController {
 
         if playbackState == .playing {
             await pause()
+            guard self.engine === engine, opening == nil else { throw CancellationError() }
+            try Task.checkCancellation()
         }
 
         // Zero-cost disabled fallback: seek approximately and return nil.
@@ -68,7 +70,9 @@ extension PsychoFrameController {
         // Fast path: cached ring-buffer hit (<5 ms turnaround, zero decode).
         switch ringBuffer.lookupStep(fromRawPTS: currentRaw, delta: delta) {
         case .hit(let entry), .clampedBoundary(let entry):
-            if let newState = await engine.presentCachedFrame(entry.decoded) {
+            let newState = await engine.presentCachedFrame(entry.decoded)
+            guard self.engine === engine else { throw CancellationError() }
+            if let newState {
                 playbackState = newState
             }
             activeFrameRawPTS = entry.pts.rawPTS
@@ -84,7 +88,7 @@ extension PsychoFrameController {
             engine: engine,
             ringBuffer: ringBuffer
         )
-        guard self.engine === engine else { throw CancellationError() }
+        guard self.engine === engine, self.ringBuffer === ringBuffer else { throw CancellationError() }
 
         let resolvedEntry: GOPRingBuffer.Entry?
         if let exact = ringBuffer.entry(matchingRawPTS: targetRaw, tolerance: max(1, estimatedFrameTicks() / 2)) {
@@ -98,7 +102,9 @@ extension PsychoFrameController {
             }
         }
         guard let entry = resolvedEntry else { return nil }
-        if let newState = await engine.presentCachedFrame(entry.decoded) {
+        let newState = await engine.presentCachedFrame(entry.decoded)
+        guard self.engine === engine else { throw CancellationError() }
+        if let newState {
             playbackState = newState
         }
         activeFrameRawPTS = entry.pts.rawPTS
@@ -236,6 +242,9 @@ extension PsychoFrameController {
         } else {
             resolvedTargetPTS = estimatedTarget
         }
+        guard self.engine === engine, self.ringBuffer === ringBuffer, playbackState != .playing else {
+            throw CancellationError()
+        }
         ringBuffer.replaceWindow(
             decoded.entries,
             anchorPTS: resolvedTargetPTS,
@@ -274,6 +283,9 @@ extension PsychoFrameController {
             engine: engine,
             maxFrames: ringBuffer.maxFrames
         )
+        guard self.engine === engine, self.ringBuffer === ringBuffer, playbackState != .playing else {
+            throw CancellationError()
+        }
         ringBuffer.replaceWindow(
             decoded.entries,
             anchorPTS: anchorRawPTS,
@@ -308,6 +320,9 @@ extension PsychoFrameController {
             engine: engine,
             maxFrames: ringBuffer.maxFrames
         )
+        guard self.engine === engine, self.ringBuffer === ringBuffer, playbackState != .playing else {
+            throw CancellationError()
+        }
         ringBuffer.replaceWindow(
             decoded.entries,
             anchorPTS: packetIndex.entries[targetIndex].pts,
@@ -333,13 +348,15 @@ extension PsychoFrameController {
         let resolvedKeyPTS: Int64
         if let keyframePTS {
             resolvedKeyPTS = keyframePTS
-        } else {
+        } else if streamTimebase.num > 0, streamTimebase.den > 0 {
             let startMedia = MediaTime(value: windowStartPTS, timeBaseNum: streamTimebase.num, timeBaseDen: streamTimebase.den)
             if let entry = await engine.keyframeIndex.entry(atOrBefore: startMedia) {
                 resolvedKeyPTS = entry.pts.value(timeBaseNum: streamTimebase.num, timeBaseDen: streamTimebase.den)
             } else {
                 resolvedKeyPTS = streamStartPTS
             }
+        } else {
+            resolvedKeyPTS = streamStartPTS
         }
         let request = GOPWindowDecoder.Request(
             source: activeSource ?? .file(info.url),

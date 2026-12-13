@@ -69,10 +69,10 @@ private struct Picture: View {
             }
             Picker("Color", selection: $player.colorOverride) {
                 Text("Source").tag(ColorOverride?.none)
-                Text("BT.601 limited").tag(ColorOverride(matrix: .bt601, range: .limited))
-                Text("BT.709 limited").tag(ColorOverride(primaries: .bt709, transfer: .bt709, matrix: .bt709, range: .limited))
-                Text("BT.709 full").tag(ColorOverride(primaries: .bt709, transfer: .bt709, matrix: .bt709, range: .full))
-                Text("BT.2020 PQ").tag(ColorOverride(primaries: .bt2020, transfer: .pq, matrix: .bt2020))
+                Text("BT.601 limited").tag(Optional(ColorOverride(matrix: .bt601, range: .limited)))
+                Text("BT.709 limited").tag(Optional(ColorOverride(primaries: .bt709, transfer: .bt709, matrix: .bt709, range: .limited)))
+                Text("BT.709 full").tag(Optional(ColorOverride(primaries: .bt709, transfer: .bt709, matrix: .bt709, range: .full)))
+                Text("BT.2020 PQ").tag(Optional(ColorOverride(primaries: .bt2020, transfer: .pq, matrix: .bt2020)))
             }.disabled(!session.loaded)
             Toggle("Auto deinterlace", isOn: Binding(get: { player.deinterlaceMode == .automatic }, set: { on in
                 session.perform { await player.setDeinterlaceMode(on ? .automatic : .off) }
@@ -112,7 +112,7 @@ private struct TrackControls: View {
         })) {
             Text(player.externalAudioSource == nil ? "Off" : "External").tag(Int?.none)
             ForEach(player.tracks?.audio ?? []) { track in
-                Text("#\(track.id)  \(track.language ?? "")  \(track.codec)").tag(track.id)
+                Text("#\(track.id)  \(track.language ?? "")  \(track.codec)").tag(Optional(track.id))
             }
         }
         HStack {
@@ -137,7 +137,7 @@ private struct TrackControls: View {
             Text("Off").tag(Int?.none)
             ForEach(player.tracks?.subtitles ?? []) { track in
                 if case .embedded(let id) = track.id {
-                    Text("#\(id)  \(track.language ?? "")  \(track.codec ?? "")").tag(id)
+                    Text("#\(id)  \(track.language ?? "")  \(track.codec ?? "")").tag(Optional(id))
                 }
             }
         }

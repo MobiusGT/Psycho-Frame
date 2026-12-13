@@ -54,8 +54,10 @@ extension PsychoFrameController {
     /// disk I/O, keeping the other slot resident in memory for instant A/B swap.
     public func setLiveASSOverride(_ assScript: String?, slot: LiveASSSlot = .primary) async throws {
         try requireCapability(.liveASSOverride)
+        subtitleRevision &+= 1
         let subEngine = try await ensureSubtitleEngine()
         try await subEngine.setLiveASSOverride(assScript, slot: slot)
+        subtitleRevision &+= 1
         await refreshActiveSubtitles()
         updateSubtitlePlaybackLoop()
     }
@@ -65,8 +67,10 @@ extension PsychoFrameController {
     public func setActiveLiveASSSlot(_ slot: LiveASSSlot) async {
         guard configuration.isEnabled(.liveASSOverride) else { return }
         activeLiveASSSlot = slot
+        subtitleRevision &+= 1
         guard let subEngine = subtitleEngine else { return }
         await subEngine.setActiveLiveASSSlot(slot)
+        subtitleRevision &+= 1
         await refreshActiveSubtitles()
         updateSubtitlePlaybackLoop()
     }
@@ -81,6 +85,7 @@ extension PsychoFrameController {
         try Task.checkCancellation()
         let subEngine = try await ensureSubtitleEngine()
         try await subEngine.registerFonts(resolved)
+        subtitleRevision &+= 1
         await refreshActiveSubtitles()
     }
 
@@ -89,6 +94,7 @@ extension PsychoFrameController {
     public func clearRegisteredFonts() async {
         guard configuration.isEnabled(.liveASSOverride), let subEngine = subtitleEngine else { return }
         try? await subEngine.clearRegisteredFonts()
+        subtitleRevision &+= 1
         await refreshActiveSubtitles()
     }
 
@@ -152,8 +158,10 @@ extension PsychoFrameController {
         embeddedSubtitlesVisible = embedded
         liveASSOverrideVisible = liveOverride
         tracks?.subtitlesVisible = embedded
+        subtitleRevision &+= 1
         guard let subEngine = subtitleEngine else { return }
         await subEngine.setVisibility(embedded: embedded, liveOverride: liveOverride)
+        subtitleRevision &+= 1
         await refreshActiveSubtitles()
         updateSubtitlePlaybackLoop()
     }
@@ -203,11 +211,45 @@ extension PsychoFrameController {
         if let existing = subtitleEngine {
             subEngine = existing
         } else {
-            let created = try PsychoFrameSubtitleEngine(referenceWhiteNits: configuration.subtitleReferenceWhiteNits)
-            await created.setActiveLiveASSSlot(activeLiveASSSlot)
-            await created.setVisibility(embedded: embeddedSubtitlesVisible, liveOverride: liveASSOverrideVisible)
-            subtitleEngine = created
-            subEngine = created
+            let creationTask: Task<PsychoFrameSubtitleEngine, Error>
+            if let existingTask = subtitleEngineCreationTask {
+                creationTask = existingTask
+            } else {
+                let referenceWhite = configuration.subtitleReferenceWhiteNits
+                let slot = activeLiveASSSlot
+                let visibility = SubtitleVisibility(embedded: embeddedSubtitlesVisible, liveOverride: liveASSOverrideVisible)
+                let task = Task {
+                    try await PsychoFrameSubtitleEngine.make(
+                        referenceWhiteNits: referenceWhite,
+                        activeSlot: slot,
+                        visibility: visibility
+                    )
+                }
+                subtitleEngineCreationTask = task
+                creationTask = task
+            }
+            let created: PsychoFrameSubtitleEngine
+            do {
+                created = try await creationTask.value
+            } catch {
+                if subtitleEngineCreationTask == creationTask {
+                    subtitleEngineCreationTask = nil
+                }
+                throw error
+            }
+            if let existing = subtitleEngine {
+                subEngine = existing
+            } else {
+                guard subtitleEngineCreationTask == creationTask else {
+                    throw CancellationError()
+                }
+                subtitleEngineCreationTask = nil
+                subtitleEngine = created
+                subEngine = created
+                // Sync any slot or visibility changes made while initialization ran off the main actor.
+                await created.setActiveLiveASSSlot(activeLiveASSSlot)
+                await created.setVisibility(embedded: embeddedSubtitlesVisible, liveOverride: liveASSOverrideVisible)
+            }
         }
         syncSubtitleCompositor()
         try await loadEmbeddedFontsIfNeeded(into: subEngine)
@@ -226,9 +268,11 @@ extension PsychoFrameController {
         guard let info = mediaInfo else { return }
         let currentSource = activeSource ?? .file(info.url)
         guard loadedEmbeddedFontSource != currentSource else { return }
-        loadedEmbeddedFontSource = currentSource
         guard info.streams.contains(where: { $0.kind == .attachment }) else {
             try await subEngine.setEmbeddedFonts([])
+            if (activeSource ?? mediaInfo.map { .file($0.url) }) == currentSource, subtitleEngine === subEngine {
+                loadedEmbeddedFontSource = currentSource
+            }
             return
         }
         let fonts = try await ContainerSubtitleLoader.extractEmbeddedFonts(
@@ -236,8 +280,11 @@ extension PsychoFrameController {
             dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
         )
         try Task.checkCancellation()
-        guard (activeSource ?? mediaInfo.map { .file($0.url) }) == currentSource else { return }
+        guard (activeSource ?? mediaInfo.map { .file($0.url) }) == currentSource, subtitleEngine === subEngine else { return }
         try await subEngine.setEmbeddedFonts(fonts)
+        if (activeSource ?? mediaInfo.map { .file($0.url) }) == currentSource, subtitleEngine === subEngine {
+            loadedEmbeddedFontSource = currentSource
+        }
     }
 
     func activeSubtitleTimestampMs() -> Int64 {
@@ -266,6 +313,7 @@ extension PsychoFrameController {
         guard let subEngine = subtitleEngine else { return }
         subtitleRenderGeneration &+= 1
         let renderGen = subtitleRenderGeneration
+        let stateRevision = subtitleRevision
         syncSubtitleCompositor()
         let policy = subtitleDynamicRangePolicy
         subtitleLayerHost?.applyDynamicRangePolicy(policy)
@@ -273,6 +321,7 @@ extension PsychoFrameController {
         guard opening == nil,
               let renderGeometry = activeSubtitleRenderGeometry(),
               let geometry = viewportGeometry else {
+            subtitleCompletedGeneration = max(subtitleCompletedGeneration, renderGen)
             lastSubtitleOverlay = nil
             subtitleLayerHost?.clear()
             if !renderedSubtitleRects.isEmpty {
@@ -290,7 +339,10 @@ extension PsychoFrameController {
             includeBoundingRects: includeRects,
             allowCache: true
         )
-        guard subtitleEngine === subEngine, renderGen == subtitleRenderGeneration else { return }
+        guard subtitleEngine === subEngine,
+              stateRevision == subtitleRevision,
+              renderGen > subtitleCompletedGeneration else { return }
+        subtitleCompletedGeneration = renderGen
         lastSubtitleOverlay = output
         subtitleLayerHost?.display(output, geometry: geometry)
         if includeRects {
@@ -304,6 +356,7 @@ extension PsychoFrameController {
 
     func scheduleSubtitleRefresh() {
         guard subtitleEngine != nil else { return }
+        subtitleRevision &+= 1
         subtitleRefreshTask?.cancel()
         subtitleRefreshTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
@@ -317,25 +370,36 @@ extension PsychoFrameController {
             return
         }
         guard subtitlePlaybackTask == nil else { return }
+        subtitlePlaybackLoopID &+= 1
+        let loopID = subtitlePlaybackLoopID
         subtitlePlaybackTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled, self.playbackState == .playing, self.subtitleEngine === subEngine {
+            while let self, !Task.isCancelled,
+                  self.subtitlePlaybackLoopID == loopID,
+                  self.playbackState == .playing,
+                  self.subtitleEngine === subEngine {
                 if await subEngine.hasActiveVisibleSubtitles() {
+                    guard !Task.isCancelled, self.subtitlePlaybackLoopID == loopID else { break }
                     await self.refreshActiveSubtitles()
                 } else {
-                    self.stopSubtitlePlaybackLoop()
+                    if self.subtitlePlaybackLoopID == loopID {
+                        self.stopSubtitlePlaybackLoop()
+                    }
                     return
                 }
                 do {
                     try await Task.sleep(for: .milliseconds(16), tolerance: .milliseconds(4))
                 } catch {
-                    return
+                    break
                 }
             }
-            self?.subtitlePlaybackTask = nil
+            if let self, self.subtitlePlaybackLoopID == loopID {
+                self.subtitlePlaybackTask = nil
+            }
         }
     }
 
     func stopSubtitlePlaybackLoop() {
+        subtitlePlaybackLoopID &+= 1
         subtitlePlaybackTask?.cancel()
         subtitlePlaybackTask = nil
     }
@@ -343,6 +407,7 @@ extension PsychoFrameController {
     func resetSubtitlesBeforeOpen() {
         subtitleRevision &+= 1
         subtitleRenderGeneration &+= 1
+        subtitleCompletedGeneration = subtitleRenderGeneration
         stopSubtitlePlaybackLoop()
         subtitleRefreshTask?.cancel()
         subtitleRefreshTask = nil
@@ -355,17 +420,22 @@ extension PsychoFrameController {
         }
     }
 
-    func prepareSubtitlesAfterOpen() async {
+    func prepareSubtitlesAfterOpen(for player: PlaybackEngine) async {
         guard let subEngine = subtitleEngine else { return }
+        let revision = subtitleRevision
         try? await subEngine.setEmbeddedTrack(nil)
+        guard engine === player, subtitleRevision == revision, subtitleEngine === subEngine else { return }
         try? await loadEmbeddedFontsIfNeeded(into: subEngine)
+        guard engine === player, subtitleRevision == revision, subtitleEngine === subEngine else { return }
         await refreshActiveSubtitles()
+        guard engine === player, subtitleRevision == revision, subtitleEngine === subEngine else { return }
         updateSubtitlePlaybackLoop()
     }
 
-    func resetSubtitlesOnClose() async {
+    func resetSubtitlesSynchronously() -> PsychoFrameSubtitleEngine? {
         subtitleRevision &+= 1
         subtitleRenderGeneration &+= 1
+        subtitleCompletedGeneration = subtitleRenderGeneration
         stopSubtitlePlaybackLoop()
         subtitleRefreshTask?.cancel()
         subtitleRefreshTask = nil
@@ -376,11 +446,8 @@ extension PsychoFrameController {
         if !renderedSubtitleRects.isEmpty {
             renderedSubtitleRects = []
         }
-        if let subEngine = subtitleEngine {
-            try? await subEngine.setEmbeddedTrack(nil)
-            try? await subEngine.setEmbeddedFonts([])
-        }
         subtitleCompositor = nil
+        return subtitleEngine
     }
 
     func applyEngineTrackState(_ selection: TrackState?) {

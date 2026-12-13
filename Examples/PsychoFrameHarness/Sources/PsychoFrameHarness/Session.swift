@@ -118,7 +118,7 @@ final class Session {
                 }
             }
         } catch {
-            await next.close()
+            await next.teardown()
             throw error
         }
         burstPeak = nil

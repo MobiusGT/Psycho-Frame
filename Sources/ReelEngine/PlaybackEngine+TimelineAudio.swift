@@ -11,15 +11,27 @@ package struct ExternalAudioInput: Sendable {
 
     @concurrent
     package static func open(_ url: URL, track: Int?) async throws -> Self {
-        try Task.checkCancellation()
-        let reader = try MediaSource(url: url, trackLog: false)
-        guard let index = track ?? reader.audioStreamIndex, let stream = reader.stream(index),
-              stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO else {
-            throw EngineError.noPlayableStream
+        let interrupt = ReadInterrupt()
+        return try await withTaskCancellationHandler {
+            do {
+                try Task.checkCancellation()
+                let reader = try MediaSource(url: url, interrupt: interrupt, trackLog: false)
+                guard let index = track ?? reader.audioStreamIndex, let stream = reader.stream(index),
+                      let codecpar = stream.pointee.codecpar,
+                      codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO else {
+                    throw EngineError.noPlayableStream
+                }
+                let parameters = try CodecParameters(copying: stream)
+                let origin = MediaTime(ffmpeg: stream.pointee.start_time, timeBase: stream.pointee.time_base)
+                try Task.checkCancellation()
+                return Self(url: url, parameters: parameters, origin: origin ?? reader.startTime ?? .zero)
+            } catch {
+                try Task.checkCancellation()
+                throw error
+            }
+        } onCancel: {
+            interrupt.abort()
         }
-        let parameters = try CodecParameters(copying: stream)
-        let origin = MediaTime(ffmpeg: stream.pointee.start_time, timeBase: stream.pointee.time_base)
-        return Self(url: url, parameters: parameters, origin: origin ?? reader.startTime ?? .zero)
     }
 }
 

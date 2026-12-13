@@ -22,7 +22,8 @@ extension PsychoFrameController {
         let compositor = includeSubtitles ? subtitleCompositor : nil
         let source = activeSource ?? .file(mediaInfo.url)
         let image = try await PsychoFrameTools.captureFrame(
-            from: source, at: time, displayPolicy: viewportDisplayPolicy, colorOverride: colorOverride
+            from: source, at: time, displayPolicy: viewportDisplayPolicy, colorOverride: colorOverride,
+            dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
         )
         return try await compositor?.composite(image, at: time) ?? image
     }
@@ -33,8 +34,17 @@ extension PsychoFrameTools {
         from source: MediaSource, at time: RationalTime,
         displayPolicy: ViewportDisplayPolicy = .default, colorOverride: ColorOverride? = nil
     ) async throws -> CGImage {
+        try await captureFrame(
+            from: source, at: time, displayPolicy: displayPolicy, colorOverride: colorOverride, dvdCSSLibraryPath: nil
+        )
+    }
+
+    static func captureFrame(
+        from source: MediaSource, at time: RationalTime,
+        displayPolicy: ViewportDisplayPolicy, colorOverride: ColorOverride?, dvdCSSLibraryPath: URL?
+    ) async throws -> CGImage {
         guard time.cmTime.isNumeric, time.cmTime >= .zero else { throw TimelineError.invalidArgument }
-        return try await withReader(source) { reader in
+        return try await withReader(source, dvdCSSLibraryPath: dvdCSSLibraryPath) { reader in
             let decoder = try OfflineVideoReader(reader, keyframesOnly: false)
             return try decoder.image(at: time.cmTime, policy: displayPolicy, override: colorOverride).image
         }
@@ -147,7 +157,8 @@ final class OfflineVideoReader {
         let contentWidth = width - crop.left - crop.right
         let contentHeight = height - crop.top - crop.bottom
         guard contentWidth > 0, contentHeight > 0 else { throw TimelineError.invalidArgument }
-        let sar = policy.aspectMode == .displayDAR ? video.pixelAspect ?? Rational(1, 1) : Rational(1, 1)
+        let rawSAR = policy.aspectMode == .displayDAR ? video.pixelAspect ?? Rational(1, 1) : Rational(1, 1)
+        let sar = rawSAR.num > 0 && rawSAR.den > 0 ? rawSAR : Rational(1, 1)
         let displayWidth = max(1, Int(av_rescale(Int64(contentWidth), Int64(sar.num), Int64(sar.den))))
         let scale = maxDimension.map { min(1, Double($0) / Double(max(displayWidth, contentHeight))) } ?? 1
         let outW = max(1, Int((Double(displayWidth) * scale).rounded()))
@@ -175,16 +186,20 @@ final class OfflineVideoReader {
                 throw EngineError.decoderFailed("Offline color conversion")
             }
             defer { sws_freeContext(sws) }
-            let coefficients = sws_getCoefficients(color.swsColorspace(width: width, height: height))
-            try FFmpegError.check(sws_setColorspaceDetails(sws, coefficients, color.range == .full ? 1 : 0,
-                                                            coefficients, 1, 0, 1 << 16, 1 << 16), "color matrix")
+            if let coefficients = sws_getCoefficients(color.swsColorspace(width: width, height: height)) {
+                // Non-YUV inputs (e.g., RGB/BGRA/PAL8) return -1 from sws_setColorspaceDetails.
+                _ = sws_setColorspaceDetails(sws, coefficients, color.range == .full ? 1 : 0,
+                                             coefficients, 1, 0, 1 << 16, 1 << 16)
+            }
             let data = frame.pointee.data
             let lines = frame.pointee.linesize
             let planes: [UnsafePointer<UInt8>?] = [data.0, data.1, data.2, data.3].map { $0.map { UnsafePointer($0) } }
             var dst: [UnsafeMutablePointer<UInt8>?] = [canvas.data?.assumingMemoryBound(to: UInt8.self), nil, nil, nil]
             var stride: [Int32] = [Int32(canvas.bytesPerRow), 0, 0, 0]
-            try FFmpegError.check(sws_scale(sws, planes, [lines.0, lines.1, lines.2, lines.3], 0,
-                                            frame.pointee.height, &dst, &stride), "convert frame")
+            let scaled = sws_scale(sws, planes, [lines.0, lines.1, lines.2, lines.3], 0,
+                                   frame.pointee.height, &dst, &stride)
+            try FFmpegError.check(scaled, "convert frame")
+            guard scaled > 0 else { throw EngineError.decoderFailed("sws_scale produced no rows") }
             guard let converted = canvas.makeImage() else { throw EngineError.decoderFailed("Missing offline image") }
             image = converted
         }
@@ -255,6 +270,7 @@ final class OfflineVideoReader {
         let scaled = sws_scale(sws, src, [lines.0, lines.1, lines.2, lines.3], 0, frame.pointee.height, &dst, &dstStride)
         CVPixelBufferUnlockBaseAddress(buffer, [])
         try FFmpegError.check(scaled, "pack HDR frame")
+        guard scaled > 0 else { throw EngineError.decoderFailed("HDR sws_scale produced no rows") }
         var effectiveTags = tags
         if color.transferFunction == "smpte2084" { effectiveTags.transfer = AVCOL_TRC_SMPTE2084 }
         else if color.transferFunction == "arib-std-b67" { effectiveTags.transfer = AVCOL_TRC_ARIB_STD_B67 }

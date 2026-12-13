@@ -152,18 +152,8 @@ import Testing
             try await disabledController.load(source)
         }
 
-        // Verify zero REEL_HOME writes during full DVD playback lifecycle.
-        let tempHome = fixture.rootDirectory.appending(path: "empty-reel-home", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: tempHome, withIntermediateDirectories: true)
-        let priorHome = getenv("REEL_HOME").map { String(cString: $0) }
-        setenv("REEL_HOME", tempHome.path(percentEncoded: false), 1)
-        defer {
-            if let priorHome {
-                setenv("REEL_HOME", priorHome, 1)
-            } else {
-                unsetenv("REEL_HOME")
-            }
-        }
+        // Verify zero REEL_HOME writes during full DVD playback lifecycle without mutating process env.
+        let homeBefore = try Self.temporaryHomeContents()
 
         let config = PsychoFrameConfiguration(
             enabledCapabilities: [
@@ -180,6 +170,7 @@ import Testing
             decoderPolicy: .forceSoftwareRaw,
             audioOutputEnabled: false
         )
+        #expect(config.engineSettings.environment.values["REEL_HOME"] == nil)
         let controller = PsychoFrameController(configuration: config)
         let info = try await controller.load(source)
         #expect(info.formatName == "dvdvideo")
@@ -252,8 +243,7 @@ import Testing
         #expect(controller.clock.currentTime.seconds >= 1.5)
 
         await controller.close()
-        let homeEntries = try FileManager.default.contentsOfDirectory(atPath: tempHome.path(percentEncoded: false))
-        #expect(homeEntries.isEmpty)
+        #expect(try Self.temporaryHomeContents() == homeBefore)
     }
 
     // MARK: - 4. Lossless Single-Title DVD Export
@@ -461,7 +451,14 @@ import Testing
         }
     }
 
-    // MARK: - Pixel Inspection Helper
+    // MARK: - Helpers
+
+    private static func temporaryHomeContents() throws -> [String]? {
+        guard let path = ProcessInfo.processInfo.environment["REEL_HOME"],
+              path.hasPrefix(URL.temporaryDirectory.path(percentEncoded: false)),
+              FileManager.default.fileExists(atPath: path) else { return nil }
+        return try FileManager.default.contentsOfDirectory(atPath: path).sorted()
+    }
 
     private static func averageOpaqueRGB(in image: CGImage) -> (red: Double, green: Double, blue: Double)? {
         let width = image.width

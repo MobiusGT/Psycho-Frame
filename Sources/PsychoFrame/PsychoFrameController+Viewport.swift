@@ -9,6 +9,12 @@ extension PsychoFrameController {
     /// the surface mounted for another open.
     public func teardown() async {
         viewportHost?.detach()
+        subtitleLayerHost?.detach()
+        subtitleLayerHost = nil
+        displayLayer = nil
+        subtitleEngineCreationTask?.cancel()
+        subtitleEngineCreationTask = nil
+        subtitleEngine = nil
         await close()
     }
 
@@ -63,8 +69,11 @@ extension PsychoFrameController {
         let changed = overrides != lastSyncedDisplayOverrides
         lastSyncedDisplayOverrides = overrides
         await engine.setDisplayOverrides(overrides)
+        guard self.engine === engine, !Task.isCancelled else { return false }
         guard changed, reapplyPausedFrame, playbackState == .paused || playbackState == .ready,
               let current = await engine.currentShownFrame() else { return true }
+        guard self.engine === engine, !Task.isCancelled,
+              playbackState == .paused || playbackState == .ready else { return false }
         return await engine.presentCachedFrame(current) != nil
     }
 

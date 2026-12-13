@@ -66,7 +66,7 @@ final class Verification {
         } catch {
             record(Check(name: stage, passed: false, detail: String(describing: error)))
         }
-        await player.close()
+        await player.teardown()
         return report
     }
 

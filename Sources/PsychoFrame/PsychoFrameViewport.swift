@@ -98,6 +98,7 @@ final class ViewportHostView: NSView {
     }
 
     func detach() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
         pendingReport?.cancel()
         pendingReport = nil
         onVideoRectChange = nil

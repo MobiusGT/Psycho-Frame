@@ -61,7 +61,7 @@ extension PsychoFrameController {
         let revision = audioRevision
         let input = try await ExternalAudioInput.open(source.url, track: source.trackIndex)
         try Task.checkCancellation()
-        guard revision == audioRevision else { throw CancellationError() }
+        guard revision == audioRevision, self.engine === engine else { throw CancellationError() }
         try await engine.replaceAudio(track: nil, external: input, delay: origin + offset - input.origin)
         let selection = await engine.trackState
         guard revision == audioRevision, self.engine === engine else { throw CancellationError() }
@@ -82,11 +82,12 @@ extension PsychoFrameController {
         audioPeaks = nil
         guard let audio = activeAudio else { return }
         let count = configuration.audioPeakBucketCount
+        let revision = audioRevision
         peakTask = Task(priority: .utility) { [weak self] in
             let peaks = try? await PsychoFrameTools.extractWaveformPeaks(
                 from: audio.source, trackIndex: audio.index, bucketCount: count
             )
-            if !Task.isCancelled { self?.audioPeaks = peaks }
+            if !Task.isCancelled, let self, self.audioRevision == revision { self.audioPeaks = peaks }
         }
     }
 

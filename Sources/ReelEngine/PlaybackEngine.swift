@@ -1370,6 +1370,7 @@ public actor PlaybackEngine: PlayerEngine {
         guard let current = session, let id = current.tracks.selectedSubtitle.trackID,
               let track = current.tracks.subtitles.first(where: { $0.id == id }) else {
             subtitlePresenter.select(nil, format: nil)
+            if state != .seeking { subtitlePresenter.update { $0.holding = false } }
             return
         }
         subtitlePresenter.update { settings in
@@ -1377,6 +1378,7 @@ public actor PlaybackEngine: PlayerEngine {
             settings.scale = current.tracks.subtitleScale
             settings.position = current.tracks.subtitlePosition
             settings.visible = current.tracks.subtitlesVisible
+            if state != .seeking { settings.holding = false }
         }
         switch id {
         case .external(let url):
@@ -1412,7 +1414,7 @@ public actor PlaybackEngine: PlayerEngine {
             subtitleFeedTask = Task.detached(priority: .utility) { [weak self] in
                 if let failure = await feeder.run() { await self?.subtitleTrackFailed(id, reason: failure) }
             }
-            backfillBitmapSubtitles(around: currentTime)
+            backfillBitmapSubtitles(around: currentTime, releaseHoldOnCompletion: true)
         }
     }
 
@@ -1437,20 +1439,51 @@ public actor PlaybackEngine: PlayerEngine {
 
     /// PGS and DVD tracks are not prefetched: after a seek the display set showing at the target
     /// is found by reading back up to 10 s on a private demuxer (section 8.1).
-    private func backfillBitmapSubtitles(around time: MediaTime) {
+    @discardableResult
+    private func backfillBitmapSubtitles(around time: MediaTime, releaseHoldOnCompletion: Bool = false) -> Bool {
         guard let current = session, case .embedded(let index)? = current.tracks.selectedSubtitle.trackID,
-              current.tracks.selectedSubtitleTrack?.format.isBitmap == true else { return }
+              current.tracks.selectedSubtitleTrack?.format.isBitmap == true else { return false }
         let subtitleTime = max(time - .seconds(current.tracks.subtitleDelay), .zero)
         let from = max(subtitleTime - .seconds(10), .zero)
-        if let done = bitmapBackfilled, done.contains(from), done.contains(subtitleTime) { return }
-        bitmapBackfilled = from...subtitleTime
+        if let done = bitmapBackfilled, done.contains(from), done.contains(subtitleTime) { return false }
         bitmapBackfillTask?.cancel()
+        if releaseHoldOnCompletion {
+            subtitlePresenter.update { $0.holding = true }
+        }
         let url = current.url
-        let presenter = subtitlePresenter
-        bitmapBackfillTask = Task.detached(priority: .utility) {
+        let track = TrackID.embedded(streamIndex: index)
+        let range = from...subtitleTime
+        let targetGeneration = generation
+        bitmapBackfillTask = Task.detached(priority: .utility) { [weak self] in
             let sets = SubtitlePacketFeeder.readBitmapSets(url: url, streamIndex: index, from: from, through: subtitleTime + .seconds(1))
             guard !Task.isCancelled else { return }
-            presenter.insert(sets)
+            await self?.finishBitmapBackfill(
+                sets: sets,
+                range: range,
+                track: track,
+                generation: targetGeneration,
+                releaseHold: releaseHoldOnCompletion
+            )
+        }
+        return true
+    }
+
+    private func finishBitmapBackfill(
+        sets: [BitmapDisplaySet],
+        range: ClosedRange<MediaTime>,
+        track: TrackID,
+        generation targetGeneration: UInt64,
+        releaseHold: Bool
+    ) {
+        guard targetGeneration == generation,
+              session?.tracks.selectedSubtitle.trackID == track else { return }
+        bitmapBackfilled = range
+        subtitlePresenter.insert(sets)
+        if releaseHold, state != .seeking {
+            subtitlePresenter.update { settings in
+                settings.holding = false
+                settings.scrubTime = nil
+            }
         }
     }
 
@@ -2286,11 +2319,12 @@ public actor PlaybackEngine: PlayerEngine {
             finishScrub(generation: landed)
         case .exact:
             displayedKeyframe = run.landedPTS.flatMap { pts in run.startKeyframe == pts ? pts : nil }
-            subtitlePresenter.update { settings in
-                settings.holding = false
-                settings.scrubTime = nil
+            if !backfillBitmapSubtitles(around: run.clockTime, releaseHoldOnCompletion: true) {
+                subtitlePresenter.update { settings in
+                    settings.holding = false
+                    settings.scrubTime = nil
+                }
             }
-            backfillBitmapSubtitles(around: run.clockTime)
             sendPosition(.seekSettled, at: run.clockTime)
             if landed == backgroundExactGeneration {
                 // The pointer is still down: playback resumes only on release.

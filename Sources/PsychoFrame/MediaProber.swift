@@ -105,8 +105,9 @@ public enum MediaProber {
 
     private static func frameCount(_ stream: AVStream, duration: RationalTime?, rate: Rational?) -> Int64? {
         if stream.nb_frames > 0 { return stream.nb_frames }
-        guard let duration, let rate, rate.isValid else { return nil }
+        guard let duration, let rate, rate.num > 0, rate.den > 0 else { return nil }
         let base = duration.timebase
+        guard base.num > 0, base.den > 0 else { return nil }
         let frames = av_rescale_q(duration.rawPTS, AVRational(num: base.num, den: base.den), AVRational(num: rate.den, den: rate.num))
         return frames > 0 ? frames : nil
     }
@@ -179,7 +180,7 @@ public enum MediaProber {
 
         for packet in packets {
             let bytes = packet.data
-            guard !bytes.isEmpty, av_new_packet(avPkt, Int32(bytes.count)) >= 0 else { continue }
+            guard !bytes.isEmpty, let count = Int32(exactly: bytes.count), av_new_packet(avPkt, count) >= 0 else { continue }
             defer { av_packet_unref(avPkt) }
             bytes.withUnsafeBytes { raw in
                 if let base = raw.baseAddress {
@@ -211,10 +212,10 @@ public enum MediaProber {
     }
 
     private static func chapters(_ reader: ReelEngine.MediaSource) throws -> [MediaChapter] {
-        guard let context = reader.formatContext else { return [] }
+        guard let context = reader.formatContext, let rawChapters = context.pointee.chapters else { return [] }
         return try (0..<Int(context.pointee.nb_chapters)).compactMap { index in
             try Task.checkCancellation()
-            guard let chapter = context.pointee.chapters[index]?.pointee, let base = ratio(chapter.time_base) else { return nil }
+            guard let chapter = rawChapters[index]?.pointee, let base = ratio(chapter.time_base) else { return nil }
             let title = av_dict_get(chapter.metadata, "title", nil, 0).map { String(cString: $0.pointee.value) }
             return MediaChapter(
                 id: chapter.id, title: title, start: RationalTime(rawPTS: chapter.start, timebase: base),
@@ -229,7 +230,8 @@ public enum MediaProber {
         let dar: Rational
 
         init(_ video: VideoParameters, crop: PixelCrop) {
-            sar = video.pixelAspect ?? Rational(1, 1)
+            let rawSAR = video.pixelAspect ?? Rational(1, 1)
+            sar = rawSAR.num > 0 && rawSAR.den > 0 ? rawSAR : Rational(1, 1)
             let width = max(1, video.width - crop.left - crop.right)
             let height = max(1, video.height - crop.top - crop.bottom)
             let scaled = max(1, Int(av_rescale(Int64(width), Int64(sar.num), Int64(sar.den))))

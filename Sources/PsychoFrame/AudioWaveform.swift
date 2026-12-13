@@ -41,7 +41,8 @@ struct AudioReader {
 
     init(_ reader: ReelEngine.MediaSource, _ index: Int?) throws {
         guard let index = index ?? reader.audioStreamIndex, let stream = reader.stream(index),
-              stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO else { throw TimelineError.invalidTrack }
+              let codecpar = stream.pointee.codecpar,
+              codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO else { throw TimelineError.invalidTrack }
         self.reader = reader
         track = index
         decoder = try AudioDecoder(stream: stream)
@@ -65,24 +66,25 @@ struct AudioReader {
         // Container durations can include another track's tail or codec priming. Measure the
         // actual decoded span, then stream into fixed storage instead of retaining a movie of PCM.
         var first: Int64?
-        var last = Int64.min
+        var last = Int128.min
         var rate = 0
         try scan { block in
+            guard block.frameCount > 0, block.channelCount > 0 else { return true }
             if first == nil { first = block.startSample; rate = block.sampleRate }
-            guard rate == block.sampleRate else { throw EngineError.decoderFailed("Changing audio sample rate") }
-            last = max(last, block.startSample + Int64(block.frameCount))
+            guard rate == block.sampleRate, rate > 0 else { throw EngineError.decoderFailed("Changing audio sample rate") }
+            last = max(last, Int128(block.startSample) + Int128(block.frameCount))
             return true
         }
-        guard let first, last > first else { throw EngineError.noPlayableStream }
-        let span = last - first
-        let sampleBase = Rational(1, Int32(rate))
+        guard let first, rate > 0, let rate32 = Int32(exactly: rate),
+              let span = Int64(exactly: last - Int128(first)), span > 0 else { throw EngineError.noPlayableStream }
+        let sampleBase = Rational(1, rate32)
         let stamp = RationalTime(rawPTS: first, timebase: sampleBase)
         // A Matroska millisecond tick can fall between two samples at 44.1 kHz.
         // Preserve the original stamp if it maps to the first audible sample. A codec
         // pre-skip or edit list can instead put that sample after the stream origin.
         let start: RationalTime
-        if let pts = reader.stream(track)?.pointee.start_time, pts != reel_av_nopts(),
-           av_rescale_q(pts, AVRational(num: base.num, den: base.den), AVRational(num: 1, den: Int32(rate))) == first {
+        if base.num > 0, base.den > 0, let pts = reader.stream(track)?.pointee.start_time, pts != reel_av_nopts(),
+           av_rescale_q(pts, AVRational(num: base.num, den: base.den), AVRational(num: 1, den: rate32)) == first {
             start = RationalTime(rawPTS: pts, timebase: base)
         } else {
             start = RationalTime.ticks(stamp.cmTime, in: base).map { RationalTime(rawPTS: $0, timebase: base) } ?? stamp
@@ -91,16 +93,18 @@ struct AudioReader {
         decoder.reset(dropBefore: nil)
         var buckets = Array(repeating: PeakAccumulator(), count: count)
         try scan { block in
-            let pcm = block.interleavedSamples()
             let channels = block.channelCount
+            guard block.frameCount > 0, channels > 0 else { return true }
+            let pcm = block.interleavedSamples()
             guard pcm.count == block.frameCount * channels else { throw EngineError.decoderFailed("Missing PCM") }
             var frame = 0
             while frame < block.frameCount {
-                let offset = block.startSample + Int64(frame) - first
-                guard offset >= 0, offset < span else { frame += 1; continue }
-                let index = Int(Int128(offset) * Int128(count) / Int128(span))
-                let upper = Int64((Int128(index + 1) * Int128(span) + Int128(count - 1)) / Int128(count))
-                let end = min(block.frameCount, frame + Int(upper - offset))
+                let offset128 = Int128(block.startSample) + Int128(frame) - Int128(first)
+                guard offset128 >= 0, offset128 < Int128(span) else { frame += 1; continue }
+                let index = Int(offset128 * Int128(count) / Int128(span))
+                let upper = (Int128(index + 1) * Int128(span) + Int128(count - 1)) / Int128(count)
+                let step = Int(min(Int128(block.frameCount - frame), max(1, upper - offset128)))
+                let end = frame + step
                 buckets[index].append(pcm[(frame * channels)..<(end * channels)])
                 frame = end
             }
@@ -118,6 +122,7 @@ private struct PeakAccumulator {
     var count = 0
 
     mutating func append(_ samples: ArraySlice<Float>) {
+        guard !samples.isEmpty else { return }
         low = min(low, vDSP.minimum(samples))
         high = max(high, vDSP.maximum(samples))
         squares += Double(vDSP.sumOfSquares(samples))

@@ -51,6 +51,7 @@ final class RangeSession {
     let loop: Bool
     let completion: (@MainActor @Sendable () -> Void)?
     var observer: Any?
+    weak var synchronizer: AVSampleBufferRenderSynchronizer?
     var pass = 0
 
     init(range: PlaybackRange, preRoll: Duration, loop: Bool, completion: (@MainActor @Sendable () -> Void)?) {
@@ -90,7 +91,11 @@ extension PsychoFrameController {
 
     /// Disarm the boundary without changing the current transport state.
     public func cancelActiveRange() {
-        if let observer = activeRange?.observer { engine?.synchronizer.removeTimeObserver(observer) }
+        if let session = activeRange, let observer = session.observer {
+            (session.synchronizer ?? engine?.synchronizer)?.removeTimeObserver(observer)
+            session.observer = nil
+            session.synchronizer = nil
+        }
         activeRange = nil
     }
 
@@ -101,6 +106,7 @@ extension PsychoFrameController {
         session.pass &+= 1
         let pass = session.pass
         let boundary = NSValue(time: clock.origin + session.end)
+        session.synchronizer = engine.synchronizer
         session.observer = engine.synchronizer.addBoundaryTimeObserver(forTimes: [boundary], queue: .main) {
             @Sendable [weak self, weak session] in
             Task { @MainActor in
@@ -108,6 +114,7 @@ extension PsychoFrameController {
             }
         }
         if playbackState != .playing && playbackState != .seeking { await play() }
+        guard activeRange === session, self.engine === engine else { return }
         // A very short range can cross B while an already-playing seek is landing.
         if clock.currentTime >= session.end {
             Task { [weak self, weak session] in
@@ -119,7 +126,8 @@ extension PsychoFrameController {
     func rangeEnded(_ session: RangeSession) async {
         guard activeRange === session, let observer = session.observer, let engine else { return }
         session.observer = nil
-        engine.synchronizer.removeTimeObserver(observer)
+        (session.synchronizer ?? engine.synchronizer).removeTimeObserver(observer)
+        session.synchronizer = nil
         // Reel can signal EOF up to 20 ms early. A truncated source that never
         // reached the requested interval must not trigger its completion.
         if playbackState == .ended, clock.currentTime.seconds + 0.020 < session.end.seconds {

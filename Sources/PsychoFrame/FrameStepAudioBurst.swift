@@ -30,17 +30,19 @@ extension AudioReader {
         var samples = Array(repeating: Float.zero, count: frames * channels)
         try scan { block in
             guard rate == block.sampleRate, channels == block.channelCount else { throw TimelineError.invalidTrack }
-            let lower = Int(block.startSample - first)
-            let upper = lower + block.frameCount
-            if upper > 0, lower < frames {
+            let lower128 = Int128(block.startSample) - Int128(first)
+            let upper128 = lower128 + Int128(block.frameCount)
+            if upper128 > 0, lower128 < Int128(frames) {
                 let pcm = block.interleavedSamples()
                 guard pcm.count == block.frameCount * channels else { throw EngineError.decoderFailed("Missing burst PCM") }
-                let from = max(0, lower)
-                let to = min(frames, upper)
+                let from = Int(max(0, lower128))
+                let to = Int(min(Int128(frames), upper128))
+                let srcStart = Int(Int128(from) - lower128)
+                let srcEnd = Int(Int128(to) - lower128)
                 samples.replaceSubrange((from * channels)..<(to * channels),
-                                        with: pcm[((from - lower) * channels)..<((to - lower) * channels)])
+                                        with: pcm[(srcStart * channels)..<(srcEnd * channels)])
             }
-            return upper < frames
+            return upper128 < Int128(frames)
         }
         let ramp = max(1, min(frames / 2, rate / 200))
         for index in 0..<ramp {

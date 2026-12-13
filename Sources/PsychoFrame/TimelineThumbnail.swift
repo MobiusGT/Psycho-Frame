@@ -15,7 +15,9 @@ extension PsychoFrameController {
         try requireCapability(.backgroundKeyframeThumbnailStrip)
         guard let mediaInfo else { throw EngineError.notOpen }
         let source = activeSource ?? .file(mediaInfo.url)
-        return PsychoFrameTools.generateThumbnailStrip(from: source, count: count, maxDimension: maxDimension)
+        return PsychoFrameTools.generateThumbnailStrip(
+            from: source, count: count, maxDimension: maxDimension, dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
+        )
     }
 }
 
@@ -23,7 +25,13 @@ extension PsychoFrameTools {
     public static func generateThumbnailStrip(
         from source: MediaSource, count: Int, maxDimension: Int
     ) -> AsyncThrowingStream<TimelineThumbnail, Error> {
-        let cursor = ThumbnailCursor(source: source, count: count, limit: maxDimension)
+        generateThumbnailStrip(from: source, count: count, maxDimension: maxDimension, dvdCSSLibraryPath: nil)
+    }
+
+    static func generateThumbnailStrip(
+        from source: MediaSource, count: Int, maxDimension: Int, dvdCSSLibraryPath: URL?
+    ) -> AsyncThrowingStream<TimelineThumbnail, Error> {
+        let cursor = ThumbnailCursor(source: source, count: count, limit: maxDimension, dvdCSSLibraryPath: dvdCSSLibraryPath)
         return AsyncThrowingStream(unfolding: {
             try Task.checkCancellation()
             let job = Task(priority: .background) { try await cursor.next() }
@@ -41,14 +49,16 @@ private actor ThumbnailCursor {
     let source: MediaSource
     let count: Int
     let limit: Int
+    let dvdCSSLibraryPath: URL?
     nonisolated let interrupt = ReadInterrupt()
     private var decoder: OfflineVideoReader?
     private var index = 0
 
-    init(source: MediaSource, count: Int, limit: Int) {
+    init(source: MediaSource, count: Int, limit: Int, dvdCSSLibraryPath: URL?) {
         self.source = source
         self.count = count
         self.limit = limit
+        self.dvdCSSLibraryPath = dvdCSSLibraryPath
     }
 
     func next() throws -> TimelineThumbnail? {
@@ -57,11 +67,14 @@ private actor ThumbnailCursor {
         do {
             try Task.checkCancellation()
             if decoder == nil {
-                let reader = try source.openEngineReader(interrupt: interrupt, trackLog: false)
+                let reader = try source.openEngineReader(
+                    interrupt: interrupt, trackLog: false, dvdCSSLibraryPath: dvdCSSLibraryPath
+                )
                 decoder = try OfflineVideoReader(reader, keyframesOnly: true)
             }
             guard let decoder else { return nil }
-            let target = decoder.duration * Double(index) / Double(count)
+            let span = decoder.duration.isFinite ? max(0, decoder.duration) : 0
+            let target = span * Double(index) / Double(count)
             let frame = try decoder.image(at: CMTime(seconds: target, preferredTimescale: 1_000_000), maxDimension: limit)
             try Task.checkCancellation()
             defer { index += 1 }
