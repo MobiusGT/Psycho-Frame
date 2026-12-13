@@ -212,6 +212,12 @@ public final class PsychoFrameController {
         try await open(source)
     }
 
+    /// Reuse the catalog just read for the title picker. Use its rootURL as the DVD source.
+    @discardableResult
+    public func load(_ source: MediaSource, dvdCatalog: DVDCatalog) async throws -> MediaInfo {
+        try await open(source, catalog: dvdCatalog)
+    }
+
     /// Convenience helper opening a 1-based DVD `VIDEO_TS` title (requires `.videoTSCatalog` / `.videoTSDVD`).
     @discardableResult
     public func openVideoTSTitle(_ folderURL: URL, titleIndex: Int, angle: Int = 1) async throws -> MediaInfo {
@@ -220,6 +226,10 @@ public final class PsychoFrameController {
 
     @discardableResult
     public func open(_ source: MediaSource) async throws -> MediaInfo {
+        try await open(source, catalog: nil)
+    }
+
+    private func open(_ source: MediaSource, catalog: DVDCatalog?) async throws -> MediaInfo {
         if source.isDVDTitle {
             guard PsychoFrame.buildFlavor == .gpl else {
                 throw PsychoFrameError.dvdUnsupportedInBuildFlavor
@@ -270,11 +280,13 @@ public final class PsychoFrameController {
         sessionDisplayLayer = targetLayer
         let initialVolume = Double(volume) * 100.0
         let initialMuted = effectiveEngineMuted
-        let task = Task { [rate, configuration, initialVolume, initialMuted] () throws -> OpenPayload in
+        let task = Task { [rate, configuration, initialVolume, initialMuted, subtitleEngine] () throws -> OpenPayload in
             _ = await pending?.result
             await previous?.close()
+            // Release the previous track and any DVD packet store even if the new open fails.
+            try await subtitleEngine?.setEmbeddedTrack(nil)
             try Task.checkCancellation()
-            let target = try source.resolveOpenTarget(dvdCSSLibraryPath: configuration.dvdCSSLibraryPath)
+            let target = try await source.playbackTarget(catalog: catalog, dvdCSSLibraryPath: configuration.dvdCSSLibraryPath)
             try Task.checkCancellation()
             await player.attach(displayLayer: targetLayer)
             if let telemetry { await player.setVideoObservation(telemetry) }
@@ -311,6 +323,7 @@ public final class PsychoFrameController {
             let landed = await player.lastLandedFrame()
             try Task.checkCancellation()
             guard engine === player else { throw CancellationError() }
+            let selectionRevision = subtitleSelectionRevision
             opening = nil
             activeSource = source
             let base = info.videoStream?.timeBase ?? Rational(1, 1_000)
@@ -364,7 +377,7 @@ public final class PsychoFrameController {
             guard engine === player else { throw CancellationError() }
             listen(to: player)
             refreshPeaks()
-            await prepareSubtitlesAfterOpen(for: player)
+            await prepareSubtitlesAfterOpen(for: player, selectionRevision: selectionRevision)
             guard engine === player else { throw CancellationError() }
             try Task.checkCancellation()
             await syncFollowers(force: true)

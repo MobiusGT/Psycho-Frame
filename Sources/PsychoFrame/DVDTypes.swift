@@ -7,7 +7,7 @@ import ReelCore
 public enum PsychoFrameError: Error, Sendable, Hashable, LocalizedError {
     /// DVD `VIDEO_TS` cataloging, playback, probing, and export require the GPL build flavor.
     case dvdUnsupportedInBuildFlavor
-    /// The supplied URL does not resolve to a valid `VIDEO_TS` folder (missing `VIDEO_TS.IFO` or directory).
+    /// The supplied URL does not resolve to a valid DVD-Video folder or UDF image.
     case invalidDVDFolder(String)
     /// The disc or title is CSS-encrypted and no user-installed `libdvdcss` library was available.
     case dvdEncryptedRequiresCSS(String)
@@ -25,7 +25,7 @@ public enum PsychoFrameError: Error, Sendable, Hashable, LocalizedError {
         case .dvdUnsupportedInBuildFlavor:
             return "DVD VIDEO_TS support requires the GPL build flavor of PsychoFrameDeps."
         case .invalidDVDFolder(let detail):
-            return "Invalid DVD VIDEO_TS folder: \(detail)"
+            return "Invalid DVD-Video source: \(detail)"
         case .dvdEncryptedRequiresCSS(let detail):
             return "CSS-encrypted DVD cannot be decrypted without user-installed libdvdcss: \(detail)"
         case .dvdTitleOutOfRange(let requested, let available):
@@ -178,9 +178,10 @@ public struct DVDTitleInfo: Sendable, Hashable, Identifiable {
     }
 }
 
-/// Complete title catalog enumerated from a DVD `VIDEO_TS` folder via `libdvdread`.
+/// Complete title catalog enumerated from a DVD `VIDEO_TS` folder or UDF image via `libdvdread`.
 public struct DVDCatalog: Sendable, Hashable {
     /// Resolved disc root directory (or the flat folder itself when `.IFO`/`.VOB` sit at top level).
+    /// For an ISO image, both URLs point to the image itself.
     public let rootURL: URL
     /// Resolved directory directly containing `VIDEO_TS.IFO` and `VTS_*.VOB` files.
     public let videoTSURL: URL
@@ -194,6 +195,11 @@ public struct DVDCatalog: Sendable, Hashable {
     public let dvdCSSLibraryPath: URL?
     /// All titles listed in `VIDEO_TS.IFO` in 1-based title order.
     public let titles: [DVDTitleInfo]
+
+    /// Prefer the longest playable title, keeping disc order for equal durations.
+    public var mainTitle: DVDTitleInfo? {
+        titles.lazy.filter { !$0.isStub }.max { $0.duration.milliseconds < $1.duration.milliseconds }
+    }
 
     public init(
         rootURL: URL,

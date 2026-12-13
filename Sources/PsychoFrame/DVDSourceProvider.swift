@@ -4,11 +4,11 @@ import Foundation
 import ReelCore
 import ReelEngine
 
-/// Resolved canonical paths for a DVD-Video folder across all three supported layouts.
+/// Resolved canonical paths for a DVD-Video folder or image.
 struct ResolvedDVDFolder: Sendable, Hashable {
     let rootURL: URL
     let videoTSURL: URL
-    /// Normalized directory URL passed to `libdvdread` and FFmpeg's `dvdvideo` demuxer.
+    /// Directory or image URL passed to `libdvdread` and FFmpeg's `dvdvideo` demuxer.
     let openPathURL: URL
 }
 
@@ -19,7 +19,7 @@ struct DVDTitleOpenSpec: Sendable, Hashable {
     let titleInfo: DVDTitleInfo
 }
 
-/// Resolves all three `VIDEO_TS` folder layouts cleanly:
+/// Resolves a DVD-Video UDF image or one of three folder layouts:
 /// 1. Disc root containing `VIDEO_TS/` (or `video_ts/`).
 /// 2. The `VIDEO_TS/` folder itself.
 /// 3. A flat folder directly containing `VIDEO_TS.IFO` and `.VOB` files.
@@ -28,13 +28,20 @@ enum DVDFolderResolver {
         guard folderURL.isFileURL else {
             throw PsychoFrameError.invalidDVDFolder("A local file URL is required.")
         }
-        let standardized = normalizeDirectoryURL(folderURL)
-        let files = FileManager.default
+        let url = folderURL.standardizedFileURL
         var isDirectory: ObjCBool = false
-        guard files.fileExists(atPath: standardized.path(percentEncoded: false), isDirectory: &isDirectory),
-              isDirectory.boolValue else {
-            throw PsychoFrameError.invalidDVDFolder("Folder does not exist or is not a directory: '\(standardized.path(percentEncoded: false))'.")
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false), isDirectory: &isDirectory) else {
+            throw PsychoFrameError.invalidDVDFolder("DVD source does not exist.")
         }
+        if !isDirectory.boolValue {
+            guard url.pathExtension.lowercased() == "iso",
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  hasUDFAnchor(url) else {
+                throw PsychoFrameError.invalidDVDFolder("Expected a DVD-Video folder or UDF .iso image.")
+            }
+            return ResolvedDVDFolder(rootURL: url, videoTSURL: url, openPathURL: url)
+        }
+        let standardized = normalizeDirectoryURL(url)
 
         // Layout 1: Disc root containing a VIDEO_TS subdirectory with VIDEO_TS.IFO.
         if let childVideoTS = findChild(namedCaseInsensitive: "VIDEO_TS", in: standardized, expectDirectory: true),
@@ -63,6 +70,19 @@ enum DVDFolderResolver {
         throw PsychoFrameError.invalidDVDFolder("No VIDEO_TS.IFO found in '\(standardized.path(percentEncoded: false))'.")
     }
 
+    // libdvdread starts at the primary UDF anchor. Reject unrelated files with a
+    // single bounded read before invoking native volume and IFO discovery.
+    private static func hasUDFAnchor(_ url: URL) -> Bool {
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            try file.seek(toOffset: 256 * 2_048)
+            return try file.read(upToCount: 2) == Data([2, 0])
+        } catch {
+            return false
+        }
+    }
+
     private static func findChild(namedCaseInsensitive target: String, in directory: URL, expectDirectory: Bool) -> URL? {
         guard let items = try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -89,7 +109,7 @@ enum DVDFolderResolver {
         return URL(filePath: trimmed, directoryHint: .isDirectory)
     }
 
-    private static func pathURLWithoutTrailingSlash(_ url: URL) -> URL {
+    static func pathURLWithoutTrailingSlash(_ url: URL) -> URL {
         let rawPath = url.standardizedFileURL.path(percentEncoded: false)
         var trimmed = rawPath
         while trimmed.count > 1, trimmed.hasSuffix("/") {
@@ -226,7 +246,8 @@ struct GPLDVDSourceProvider: DVDSourceProvider {
         if status == -ENOTSUP {
             throw PsychoFrameError.dvdUnsupportedInBuildFlavor
         }
-        if status != 0 {
+        try Task.checkCancellation()
+        if status != 0 || raw.title_count <= 0 {
             throw PsychoFrameError.invalidDVDFolder(
                 "Unable to parse VIDEO_TS.IFO in '\(resolved.videoTSURL.path(percentEncoded: false))' (errno \(-status))."
             )
@@ -260,15 +281,26 @@ struct GPLDVDSourceProvider: DVDSourceProvider {
         titleIndex: Int,
         angle: Int,
         chapterRange: ClosedRange<Int>?,
-        preindex: Bool,
+        preindex: Bool = false,
         trim: Bool,
         dvdCSSLibraryPath: URL?
     ) throws -> DVDTitleOpenSpec {
         guard PsychoFrame.buildFlavor == .gpl else {
             throw PsychoFrameError.dvdUnsupportedInBuildFlavor
         }
-        let resolved = try DVDFolderResolver.resolve(folderURL)
-        let catalog = try catalogDVD(at: resolved.openPathURL, dvdCSSLibraryPath: dvdCSSLibraryPath)
+        let catalog = try catalogDVD(at: folderURL, dvdCSSLibraryPath: dvdCSSLibraryPath)
+        return try Self.titleOpenSpec(catalog, titleIndex: titleIndex, angle: angle,
+                                      chapterRange: chapterRange, preindex: preindex, trim: trim)
+    }
+
+    static func titleOpenSpec(
+        _ catalog: DVDCatalog, titleIndex: Int, angle: Int,
+        chapterRange: ClosedRange<Int>? = nil, preindex: Bool = false, trim: Bool = true
+    ) throws -> DVDTitleOpenSpec {
+        let resolved = ResolvedDVDFolder(
+            rootURL: catalog.rootURL, videoTSURL: catalog.videoTSURL,
+            openPathURL: DVDFolderResolver.pathURLWithoutTrailingSlash(catalog.rootURL)
+        )
         guard titleIndex >= 1, titleIndex <= catalog.titles.count else {
             throw PsychoFrameError.dvdTitleOutOfRange(requested: titleIndex, available: catalog.titles.count)
         }
@@ -309,7 +341,7 @@ struct GPLDVDSourceProvider: DVDSourceProvider {
 
         // FFmpeg's dvdvideo_chapters_setup_preindex skips setting s->duration when a title or
         // slice has only 1 program/chapter, which breaks duration reporting and seeking. Use
-        // preindex=1 whenever multiple chapters are active and preindex=0 for 1-chapter slices.
+        // the two-pass index only for explicit multi-chapter export.
         options["preindex"] = (preindex && effectiveChapters > 1) ? "1" : "0"
 
         return DVDTitleOpenSpec(
@@ -448,7 +480,7 @@ extension PsychoFrameTools {
     }
 
     /// Enumerates all titles, chapters, video parameters, audio tracks, and subtitle tracks in a
-    /// `VIDEO_TS` folder (accepting disc root, `VIDEO_TS/` itself, or flat `.IFO`/`.VOB` layouts).
+    /// DVD-Video UDF .iso image, disc root, VIDEO_TS directory or flat IFO/VOB folder.
     @concurrent
     public static func catalogDVD(
         at folderURL: URL,

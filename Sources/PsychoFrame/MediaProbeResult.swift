@@ -2,7 +2,7 @@ import Foundation
 import ReelCore
 import ReelEngine
 
-/// A local media source: either a regular media file or a 1-based DVD `VIDEO_TS` title.
+/// A local media file or a 1-based DVD title from a folder or UDF ISO image.
 /// Opening and probing regular files never enumerate the parent directory.
 public enum MediaSource: Sendable, Hashable {
     case file(URL)
@@ -35,9 +35,21 @@ public enum MediaSource: Sendable, Hashable {
         }
     }
 
+    /// Directory enumeration, IFO reads and native library discovery must stay off the UI actor.
+    @concurrent
+    func playbackTarget(catalog: DVDCatalog?, dvdCSSLibraryPath: URL?) async throws -> (url: URL, inputFormat: InputFormatOptions?) {
+        try Task.checkCancellation()
+        if case .dvdTitle(let url, let title, let angle) = self, let catalog,
+           catalog.rootURL.isFileURL, url.standardizedFileURL == catalog.rootURL {
+            let spec = try GPLDVDSourceProvider.titleOpenSpec(catalog, titleIndex: title, angle: angle)
+            return (spec.resolvedFolder.openPathURL, spec.inputFormat)
+        }
+        return try resolveOpenTarget(dvdCSSLibraryPath: dvdCSSLibraryPath)
+    }
+
     func resolveOpenTarget(
         dvdCSSLibraryPath: URL? = nil,
-        preindex: Bool = true,
+        preindex: Bool = false,
         trim: Bool = true
     ) throws -> (url: URL, inputFormat: InputFormatOptions?) {
         switch self {
@@ -63,7 +75,7 @@ public enum MediaSource: Sendable, Hashable {
         interrupt: ReadInterrupt? = nil,
         trackLog: Bool = false,
         dvdCSSLibraryPath: URL? = nil,
-        preindex: Bool = true,
+        preindex: Bool = false,
         trim: Bool = true
     ) throws -> ReelEngine.MediaSource {
         let resolved = try resolveOpenTarget(
@@ -102,6 +114,14 @@ public struct MediaChapter: Sendable, Hashable {
     public let title: String?
     public let start: RationalTime
     public let end: RationalTime?
+}
+
+/// The same stream metadata is available during playback and in a standalone probe.
+public typealias TrackInfo = MediaTrack
+
+extension MediaInfo {
+    public var audioTracks: [TrackInfo] { streams(of: .audio).map(TrackInfo.init) }
+    public var subtitleTracks: [TrackInfo] { streams(of: .subtitle).map(TrackInfo.init) }
 }
 
 public struct MediaTrack: Sendable, Hashable {

@@ -182,7 +182,7 @@ private struct Tools: View {
         if case .dvdTitle(let url, let title, _) = session.source {
             Picker("DVD title", selection: Binding(get: { title }, set: { session.open(url, title: $0) })) {
                 ForEach(session.titles) { item in
-                    Text("#\(item.id)  \(item.chapters.count) chapters").tag(item.id)
+                    Text("#\(item.id)  \(item.chapters.count) chapters").tag(item.id).disabled(item.isStub)
                 }
             }
             Divider()

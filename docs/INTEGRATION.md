@@ -142,6 +142,8 @@ if let track = info.subtitleTracks.first {
 await controller.setSubtitleVisibility(embedded: false, liveOverride: true)
 ```
 
+`PsychoFrameConfiguration.embeddedSubtitlePolicy` defaults to `.off`. On load, embedded subtitles stay unselected until the host calls `selectSubtitleTrack(_:)`. Use `.respectDefaultFlags` to show the first supported DEFAULT track, falling back to FORCED, or `.forcedOnly` to show only a FORCED track. Manual selection, `setSubtitleVisibility` and live ASS overrides remain independent. Audio uses the first DEFAULT track or the first audio stream.
+
 For collision checks, call `await controller.setSubtitleVisibility(embedded: true, liveOverride: true)`. Draw in a viewport overlay using local points, origin at top left. The viewport applies MKV `PixelCrop*` insets (`info.pixelCrop`) and display aspect before zoom and pan. Don't crop again.
 
 ```swift
@@ -235,15 +237,15 @@ func bindNV12(_ frame: TappedVideoFrame, cache: CVMetalTextureCache,
 }
 ```
 
-### VIDEO_TS and comparison
+### VIDEO_TS, DVD images and comparison
 
-Use the catalog's one-based title number. Here `folder` points to the DVD folder, `cssURL` is an optional library URL, and `output` is a new MKV file. Run export on the user's export action.
+Use the catalog's one-based title number. Pass a disc root, `VIDEO_TS/`, a flat IFO/VOB folder or a DVD-Video UDF `.iso` file as `folder`. The image opens directly without mounting. Here `cssURL` is an optional library URL, and `output` is a new MKV file. Run export on the user's export action.
 
 ```swift
 if config.isEnabled(.videoTSCatalog) {
     let disc = try await PsychoFrameTools.catalogDVD(at: folder, dvdCSSLibraryPath: cssURL)
-    if let title = disc.titles.first(where: { !$0.isStub }) {
-        try await controller.open(.dvdTitle(folderURL: folder, titleIndex: title.titleIndex, angle: 1))
+    if let title = disc.mainTitle {
+        try await controller.load(.dvdTitle(folderURL: disc.rootURL, titleIndex: title.titleIndex), dvdCatalog: disc)
         await controller.play()
         try await PsychoFrameTools.exportDVDTitleLossless(
             from: folder, titleIndex: title.titleIndex, angle: 1, to: output,
@@ -251,6 +253,8 @@ if config.isEnabled(.videoTSCatalog) {
     }
 }
 ```
+
+Interactive DVD opens use IFO chapter times. Leave `.packetIndex` disabled for fast startup on large discs. Explicit packet indexing and multi-chapter export read the full selected range.
 
 The side-by-side comparison methods in [PlaybackComparison.swift](../Sources/PsychoFrame/PlaybackComparison.swift) extend `PsychoFrameController`. Retain both controllers and mount one viewport per side in an `HStack`. Drive transport on the leader. A positive audio offset delays the soundtrack.
 

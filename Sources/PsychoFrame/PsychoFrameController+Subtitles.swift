@@ -20,7 +20,7 @@ final class LiveSubtitleFrameCompositor: SubtitleFrameCompositor {
         try Task.checkCancellation()
         let seconds = time.cmTime.isNumeric ? max(0, time.cmTime.seconds) : 0
         let timestampMs = Int64((seconds * 1_000.0).rounded(.down))
-        return await engine.composite(onto: image, atMs: timestampMs, isVideoHDR: isVideoHDR)
+        return try await engine.composite(onto: image, atMs: timestampMs, isVideoHDR: isVideoHDR)
     }
 }
 
@@ -130,15 +130,22 @@ extension PsychoFrameController {
 
         let currentSource = activeSource ?? .file(info.url)
         let origin = MediaTime(clock.origin) ?? .zero
-        let payload = try await ContainerSubtitleLoader.loadEmbeddedTrack(
-            from: currentSource,
-            streamIndex: trackID,
-            format: track.format,
-            title: track.title,
-            language: track.language,
-            videoOrigin: origin,
-            dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
-        )
+        let payload: LoadedEmbeddedSubtitlePayload
+        if currentSource.isDVDTitle, track.format == .vobsub {
+            guard let demuxer = await player.videoDemuxer,
+                  let parameters = demuxer.streamParameters[trackID] else { throw TimelineError.invalidTrack }
+            payload = .dvd(demuxer.store, parameters, origin, currentSource, configuration.dvdCSSLibraryPath)
+        } else {
+            payload = try await ContainerSubtitleLoader.loadEmbeddedTrack(
+                from: currentSource,
+                streamIndex: trackID,
+                format: track.format,
+                title: track.title,
+                language: track.language,
+                videoOrigin: origin,
+                dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
+            )
+        }
         try Task.checkCancellation()
         guard engine === player, revision == subtitleSelectionRevision else { throw CancellationError() }
         let subEngine = try await ensureSubtitleEngine()
@@ -422,16 +429,26 @@ extension PsychoFrameController {
         }
     }
 
-    func prepareSubtitlesAfterOpen(for player: PlaybackEngine) async {
-        guard let subEngine = subtitleEngine else { return }
-        let revision = subtitleRevision
-        try? await subEngine.setEmbeddedTrack(nil)
-        guard engine === player, subtitleRevision == revision, subtitleEngine === subEngine else { return }
-        try? await loadEmbeddedFontsIfNeeded(into: subEngine)
-        guard engine === player, subtitleRevision == revision, subtitleEngine === subEngine else { return }
-        await refreshActiveSubtitles()
-        guard engine === player, subtitleRevision == revision, subtitleEngine === subEngine else { return }
-        updateSubtitlePlaybackLoop()
+    func prepareSubtitlesAfterOpen(for player: PlaybackEngine, selectionRevision: UInt64) async {
+        guard selectionRevision == subtitleSelectionRevision else { return }
+        if let subEngine = subtitleEngine {
+            try? await loadEmbeddedFontsIfNeeded(into: subEngine)
+            guard engine === player, selectionRevision == subtitleSelectionRevision else { return }
+            await refreshActiveSubtitles()
+            guard engine === player, selectionRevision == subtitleSelectionRevision else { return }
+            updateSubtitlePlaybackLoop()
+        }
+        let policy = configuration.embeddedSubtitlePolicy
+        guard policy != .off, let subtitles = tracks?.subtitles else { return }
+        let candidates = subtitles.lazy.filter { !$0.isExternal && $0.isSupported && $0.format != .other }
+        let preferred = policy == .respectDefaultFlags ? candidates.first(where: \.isDefault) : nil
+        guard case .embedded(let index) = (preferred ?? candidates.first(where: \.isForced))?.id else { return }
+        if !embeddedSubtitlesVisible {
+            await setSubtitleVisibility(embedded: true, liveOverride: liveASSOverrideVisible)
+            guard engine === player, selectionRevision == subtitleSelectionRevision else { return }
+        }
+        // A damaged optional track should not prevent video playback. Explicit selection reports errors.
+        try? await selectSubtitleTrack(index)
     }
 
     func resetSubtitlesSynchronously() -> PsychoFrameSubtitleEngine? {

@@ -75,7 +75,14 @@ public enum DeinterlaceMode: String, Sendable, Hashable, CaseIterable {
     case automatic
 }
 
-/// Immutable settings for one embedded player. Either raw opt-in enables the same pipeline.
+/// Initial selection only. Hosts can always select or hide a track after loading.
+public enum EmbeddedSubtitlePolicy: Sendable, Hashable {
+    case off
+    case respectDefaultFlags
+    case forcedOnly
+}
+
+/// Settings copied into one embedded player. Either raw opt-in enables the same pipeline.
 public struct PsychoFrameConfiguration: Sendable, Hashable {
     public static let defaultGOPRingBufferMaxFrames = 24
     public static let defaultGOPRingBufferMaxBytes = 512 * 1024 * 1024
@@ -101,6 +108,7 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
     public let viewportDisplayPolicy: ViewportDisplayPolicy
     /// Initial deinterlace mode (defaults to `.off`; `.forceSoftwareRaw` always enforces `.off`).
     public let deinterlaceMode: DeinterlaceMode
+    public var embeddedSubtitlePolicy: EmbeddedSubtitlePolicy = .off
     /// Target SDR reference white luminance (in nits, default 203 nits / 1.0 EDR headroom) for
     /// subtitle overlays rendered over HDR10 (PQ) and HLG video.
     public let subtitleReferenceWhiteNits: Double
@@ -122,6 +130,7 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         gopRingBufferMaxBytes: Int = PsychoFrameConfiguration.defaultGOPRingBufferMaxBytes,
         viewportDisplayPolicy: ViewportDisplayPolicy = .default,
         deinterlaceMode: DeinterlaceMode = .off,
+        embeddedSubtitlePolicy: EmbeddedSubtitlePolicy = .off,
         subtitleReferenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits,
         dvdCSSLibraryPath: URL? = nil
     ) {
@@ -140,6 +149,7 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         self.gopRingBufferMaxBytes = max(0, gopRingBufferMaxBytes)
         self.viewportDisplayPolicy = viewportDisplayPolicy
         self.deinterlaceMode = raw ? .off : deinterlaceMode
+        self.embeddedSubtitlePolicy = embeddedSubtitlePolicy
         let fallbackNits = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits
         self.subtitleReferenceWhiteNits = subtitleReferenceWhiteNits.isFinite
             ? min(400.0, max(80.0, subtitleReferenceWhiteNits))

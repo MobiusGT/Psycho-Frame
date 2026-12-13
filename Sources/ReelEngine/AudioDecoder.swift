@@ -303,6 +303,12 @@ public final class AudioDecoder {
     }
 
     private func handle(_ frame: UnsafeMutablePointer<AVFrame>, into output: inout [DecodedAudioBuffer]) throws {
+        // WAV and Matroska PCM can specify only a channel count. Match the resampler's
+        // native fallback before comparison or every packet triggers a renderer flush.
+        if frame.pointee.ch_layout.order == AV_CHANNEL_ORDER_UNSPEC {
+            let count = frame.pointee.ch_layout.nb_channels
+            av_channel_layout_default(&frame.pointee.ch_layout, count)
+        }
         if resampler?.accepts(frame) != true {
             try emitPending(into: &output)
             if resampler != nil { formatChangePending = true }

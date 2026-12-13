@@ -82,6 +82,7 @@ public final class MediaSource {
     private let timestampRepair: (any VideoPacketRetiming)?
     /// Packets read and ready to hand out, while video packets wait in `timestampRepair`.
     private var readyPackets: [Packet] = []
+    private var dvdTails: [Int: (format: UInt8, bytes: [UInt8])] = [:]
 
     /// - Parameter preferredVideoStream: the video stream to select (Ctrl+Cmd+V), when it exists.
     /// - Parameter interrupt: makes blocking FFmpeg calls give up (section 7.10).
@@ -101,7 +102,8 @@ public final class MediaSource {
         var context = try MediaSource.openContext(
             url: url, limited: true, interrupt: interrupt, trackLog: trackLog, inputFormat: inputFormat
         )
-        if !MediaSource.hasParameters(context) {
+        // DVDs can declare unused audio streams in the IFO. Reopening cannot fill them.
+        if inputFormat?.formatName != "dvdvideo", !MediaSource.hasParameters(context) {
             // A stream still lacks parameters: retry once with FFmpeg's default probing.
             var limitedContext: UnsafeMutablePointer<AVFormatContext>? = context
             if trackLog { reopenErrors = FFmpegLogTap.untrack(Int(bitPattern: context)) }
@@ -342,6 +344,7 @@ public final class MediaSource {
     }
 
     private func resetTimestampRepair() {
+        dvdTails.removeAll()
         readyPackets.removeAll()
         timestampRepair?.reset()
     }
@@ -368,8 +371,37 @@ public final class MediaSource {
                 continue
             }
             bytesRead += Int64(packet.pointee.size)
-            return Packet(moving: packet, timeBase: stream.pointee.time_base)
+            let result = Packet(moving: packet, timeBase: stream.pointee.time_base)
+            if stream.pointee.codecpar.pointee.codec_id != AV_CODEC_ID_PCM_DVD { return result }
+            if let aligned = try alignDVDPCM(result) { return aligned }
         }
+    }
+
+    // A PES boundary can bisect a packed DVD LPCM group. Keep the partial block
+    // here so any PacketStore cursor (seek, switch, resume) starts on a complete
+    // group and the decoder never carries half a sample across a flush.
+    private func alignDVDPCM(_ packet: Packet) throws -> Packet? {
+        let index = packet.streamIndex
+        let tail = dvdTails.removeValue(forKey: index)
+        guard packet.size > 3 else { return packet }
+        let format = packet.bytes[1]
+        let depth = 16 + 4 * Int(format >> 6)
+        guard depth == 20 || depth == 24 else { return packet }
+        let channels = Int(format & 7) + 1
+        // FFmpeg consumes four-sample groups, in blocks of up to four frames.
+        let groups = channels <= 2 || channels == 4 ? 1 : channels == 8 ? 2 : channels
+        let block = groups * depth / 2
+        let prefix = tail?.format == format ? tail?.bytes ?? [] : []
+        if prefix.isEmpty, (packet.size - 3).isMultiple(of: block) { return packet }
+        var data = Array(packet.bytes.prefix(3)) + prefix + packet.bytes.dropFirst(3)
+        let remainder = (data.count - 3) % block
+        if remainder > 0 {
+            dvdTails[index] = (format, Array(data.suffix(remainder)))
+            data.removeLast(remainder)
+        }
+        guard data.count > 3 else { return nil }
+        guard let aligned = Packet(copying: packet, payload: data) else { throw EngineError.io("DVD LPCM packet allocation failed") }
+        return aligned
     }
 
     /// The byte position the next read starts at, to tell a demuxer that resyncs after damage
@@ -413,9 +445,14 @@ public final class MediaSource {
         guard let stream = stream(index) else { throw EngineError.noPlayableStream }
         let rawTimestamp = keyframe.ffmpegValue(timeBase: stream.pointee.time_base)
         let timestamp = formatName == "dvdvideo" ? max(0, rawTimestamp) : rawTimestamp
-        if isRawVideoStream {
-            // No times and no index: frame times are counted from the first byte, so every seek
-            // reads again from there.
+        // Raw video has no timestamps or index, so frame times are counted from byte zero.
+        // Short MPEG-PS clips can start a PES in the middle of a 20/24-bit
+        // LPCM group. Replay from the known boundary within the probe budget.
+        let packedClip = formatName == "mpeg" && audioStreamIndex.flatMap(self.stream).map {
+            $0.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_PCM_DVD
+                && $0.pointee.codecpar.pointee.bits_per_coded_sample > 16
+        } == true && (fileSize ?? .max) <= Self.probeSize
+        if isRawVideoStream || packedClip {
             try rewind()
             return
         }

@@ -11,7 +11,7 @@ struct HarnessApp: App {
                 .frame(minWidth: 940, minHeight: 610)
                 .navigationTitle(session.filename)
                 .preferredColorScheme(.dark)
-                .onDisappear { Task { await session.player.teardown() } }
+                .onDisappear { session.close() }
         }
         .defaultSize(width: 1180, height: 720)
         .commands {
@@ -38,19 +38,26 @@ struct Workspace: View {
                 }
                 .padding(16)
                 Viewer(session: session)
-                    .dropDestination(for: URL.self, isEnabled: !session.busy) { urls, _ in
+                    .dropDestination(for: URL.self, isEnabled: session.acceptsMedia) { urls, _ in
                         if let url = urls.first { session.open(url) }
                     }
                 Transport(session: session)
-                    .disabled(!session.loaded)
+                    .disabled(!session.loaded || session.loading)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
             }
             Divider()
-            Inspector(session: session).frame(width: 316)
+            Inspector(session: session).frame(width: 316).disabled(session.loading)
         }
         .disabled(session.busy || session.testing)
-        .overlay { if session.busy { ProgressView().controlSize(.small) } }
+        .overlay {
+            if session.loading {
+                ProgressView("Loading media...").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .allowsHitTesting(false)
+            } else if session.busy {
+                ProgressView().controlSize(.small)
+            }
+        }
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { installKeyMonitor() }
         .onDisappear { removeKeyMonitor() }
@@ -86,7 +93,7 @@ struct Workspace: View {
     }
 
     private func handleKeyEvent(_ event: NSEvent, session: Session) -> NSEvent? {
-        guard session.loaded, !session.busy, !session.testing,
+        guard session.loaded, !session.loading, !session.busy, !session.testing,
               session.capture == nil, session.error == nil,
               NSApp.keyWindow?.attachedSheet == nil else { return event }
         if let responder = NSApp.keyWindow?.firstResponder,
@@ -137,7 +144,9 @@ private struct Viewer: View {
                 PsychoFrameViewport(controller: session.player) { content = $0 }
                 if !session.loaded {
                     ContentUnavailableView("Drop media here", systemImage: "film.stack",
-                        description: Text("Choose a video file or a VIDEO_TS folder."))
+                        description: Text("Choose a media file, VIDEO_TS folder or DVD .iso image."))
+                } else if session.player.mediaInfo?.videoStreamIndex == nil {
+                    ContentUnavailableView(session.filename, systemImage: "waveform")
                 } else {
                     SubtitleGuidesOverlay(
                         player: session.player,

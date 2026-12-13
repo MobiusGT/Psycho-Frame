@@ -6,7 +6,11 @@ import SwiftUI
 final class Session {
     var player: PsychoFrameController
     var source: MediaSource?
-    var titles: [DVDTitleInfo] = []
+    private var catalog: DVDCatalog?
+    var titles: [DVDTitleInfo] { catalog?.titles ?? [] }
+    private var loadTask: Task<Void, Never>?
+    var loading: Bool { loadTask != nil }
+    var acceptsMedia: Bool { !busy && !testing }
     var guides = true
     var boxes = true
     var scripts: [LiveASSSlot: String] = [.primary: Fixtures.script(["Primary"]), .secondary: Fixtures.script(["Alternate"])]
@@ -22,9 +26,11 @@ final class Session {
 
     static func interactiveConfiguration(
         decoder: DecoderPolicy = .automatic,
-        burst: Bool = false
+        burst: Bool = false,
+        dvd: Bool = false
     ) -> PsychoFrameConfiguration {
-        .harness(decoder: decoder, audio: true, burst: burst)
+        .harness(decoder: decoder, audio: true, burst: burst, indexPackets: !dvd,
+                 subtitlePolicy: .respectDefaultFlags)
     }
 
     init(mock: Bool = false, inspecting: Bool = false) {
@@ -52,7 +58,7 @@ final class Session {
     }
 
     func perform(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy, !testing else { return }
+        guard acceptsMedia, !loading else { return }
         transportTask?.cancel()
         transportTask = nil
         busy = true
@@ -63,7 +69,7 @@ final class Session {
     }
 
     private func runTransport(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !mock, loaded, !busy, !testing else { return }
+        guard !mock, loaded, acceptsMedia, !loading else { return }
         transportTask?.cancel()
         transportTask = Task { [weak self] in
             guard let self else { return }
@@ -106,29 +112,30 @@ final class Session {
     }
 
     func setPlaybackRate(_ rate: Double) {
-        guard !mock, loaded, !busy, !testing else { return }
+        guard !mock, loaded, acceptsMedia, !loading else { return }
         Task { [weak self] in
             await self?.player.setRate(rate)
         }
     }
 
     func scrub(toSeconds seconds: Double) {
-        guard !mock, loaded, !busy, !testing else { return }
+        guard !mock, loaded, acceptsMedia, !loading else { return }
         transportTask?.cancel()
         transportTask = nil
         player.seekCoalesced(to: CMTime(seconds: seconds, preferredTimescale: 1_000_000), exact: false)
     }
 
     func commitSeek(toSeconds seconds: Double) {
-        guard !mock, loaded, !busy, !testing else { return }
+        guard !mock, loaded, acceptsMedia, !loading else { return }
         transportTask?.cancel()
         transportTask = nil
         player.seekCoalesced(to: CMTime(seconds: seconds, preferredTimescale: 1_000_000), exact: true)
     }
 
     func choose(audio: Bool = false) {
-        guard !busy, !testing else { return }
+        guard acceptsMedia, !audio || !loading else { return }
         let panel = NSOpenPanel()
+        panel.canChooseFiles = true
         panel.canChooseDirectories = !audio
         panel.prompt = audio ? "Attach Audio" : "Open"
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -139,41 +146,79 @@ final class Session {
         }
     }
 
-    func open(_ url: URL, title: Int? = nil) {
-        perform { [self] in
-            guard url.isFileURL else { throw HarnessError("Select local media.") }
-            var available: [DVDTitleInfo] = []
-            var media = MediaSource.file(url)
-            if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
-                available = try await PsychoFrameTools.catalogDVD(at: url).titles.filter { !$0.isStub }
-                guard let id = title ?? available.first?.id else { throw HarnessError("No playable DVD title.") }
-                media = .dvdTitle(folderURL: url, titleIndex: id)
+    @concurrent
+    static func resolve(_ url: URL, title: Int? = nil, catalog: DVDCatalog? = nil) async throws -> (MediaSource, DVDCatalog?) {
+        try Task.checkCancellation()
+        guard url.isFileURL else { throw HarnessError("Select local media.") }
+        guard try url.pathExtension.lowercased() == "iso" || url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            return (.file(url), nil)
+        }
+        let disc: DVDCatalog
+        if let catalog, catalog.rootURL == url {
+            disc = catalog
+        } else {
+            disc = try await PsychoFrameTools.catalogDVD(at: url)
+        }
+        try Task.checkCancellation()
+        guard let id = title ?? disc.mainTitle?.id else { throw HarnessError("No playable DVD title.") }
+        return (.dvdTitle(folderURL: disc.rootURL, titleIndex: id), disc)
+    }
+
+    private func startLoad(_ action: @escaping @MainActor () async throws -> Void) {
+        guard acceptsMedia else { return }
+        transportTask?.cancel()
+        loadTask?.cancel()
+        error = nil
+        loadTask = Task {
+            defer { if !Task.isCancelled { loadTask = nil } }
+            do {
+                try Task.checkCancellation()
+                try await action()
+            } catch {
+                if !Task.isCancelled { self.error = (error as? LocalizedError)?.errorDescription ?? String(describing: error) }
             }
-            try await replace(media, decoder: player.configuration.decoderPolicy,
+        }
+    }
+
+    func close() {
+        loadTask?.cancel()
+        loadTask = nil
+        transportTask?.cancel()
+        Task { [player] in await player.teardown() }
+    }
+
+    func open(_ url: URL, title: Int? = nil) {
+        startLoad { [self] in
+            let (media, disc) = try await Self.resolve(url, title: title, catalog: title == nil ? nil : catalog)
+            try await replace(media, catalog: disc, decoder: player.configuration.decoderPolicy,
                               burst: player.configuration.isEnabled(.frameStepAudioBurst))
-            titles = available
         }
     }
 
     func configure(decoder: DecoderPolicy, burst: Bool) {
-        perform { [self] in try await replace(source, decoder: decoder, burst: burst) }
+        startLoad { [self] in try await replace(source, catalog: catalog, decoder: decoder, burst: burst) }
     }
 
-    // Decode and audio-burst capabilities are immutable. Prepare the replacement
-    // before swapping so failed loads leave the current viewport usable.
-    private func replace(_ media: MediaSource?, decoder: DecoderPolicy, burst: Bool) async throws {
+    // Commit the replacement only after the last suspension that can fail or be cancelled.
+    private func replace(_ media: MediaSource?, catalog: DVDCatalog?, decoder: DecoderPolicy, burst: Bool) async throws {
+        try Task.checkCancellation()
         let previous = player
-        let next = PsychoFrameController(configuration: .harness(
-            decoder: decoder, audio: previous.configuration.audioOutputEnabled, burst: burst
-        ))
+        let config: PsychoFrameConfiguration = mock
+            ? .harness(decoder: decoder, burst: burst)
+            : Self.interactiveConfiguration(decoder: decoder, burst: burst, dvd: catalog != nil)
+        let next = PsychoFrameController(configuration: config)
         next.viewportDisplayPolicy = previous.viewportDisplayPolicy
         next.viewportTransform = previous.viewportTransform
         next.volume = previous.volume
         next.isMuted = previous.isMuted
         do {
             if let media {
-                try await next.load(media)
-                guard next.mediaInfo?.videoStreamIndex != nil else { throw HarnessError("No video track.") }
+                if let catalog {
+                    try await next.load(media, dvdCatalog: catalog)
+                } else {
+                    try await next.load(media)
+                }
+                try Task.checkCancellation()
                 if media == source {
                     try await next.seek(previous.clock.currentTime)
                     if decoder == previous.configuration.decoderPolicy {
@@ -186,15 +231,16 @@ final class Session {
                     } else if previous.tracks?.selectedAudio != next.tracks?.selectedAudio {
                         try await next.selectAudioTrack(previous.tracks?.selectedAudio)
                     }
-                    if let id = previous.selectedSubtitleTrackID { try await next.selectSubtitleTrack(id) }
+                    if previous.selectedSubtitleTrackID != next.selectedSubtitleTrackID {
+                        try await next.selectSubtitleTrack(previous.selectedSubtitleTrackID)
+                    }
                     for (slot, script) in installed { try await next.setLiveASSOverride(script, slot: slot) }
                     await next.setActiveLiveASSSlot(previous.activeLiveASSSlot)
                     await next.setSubtitleVisibility(embedded: previous.embeddedSubtitlesVisible,
                                                      liveOverride: previous.liveASSOverrideVisible)
-                } else {
-                    installed.removeAll()
                 }
             }
+            try Task.checkCancellation()
         } catch {
             await next.teardown()
             throw error
@@ -205,6 +251,8 @@ final class Session {
                 self?.burstPeak = burst.samples.reduce(0) { max($0, abs($1)) }
             }
         }
+        if media != source { installed.removeAll() }
+        self.catalog = catalog
         source = media
         player = next
         await previous.teardown()

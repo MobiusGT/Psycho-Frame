@@ -30,15 +30,18 @@ struct Report: Encodable {
 
 extension PsychoFrameConfiguration {
     static func harness(decoder: DecoderPolicy, audio: Bool = false, burst: Bool = false,
-                        peaks: Bool = false) -> Self {
+                        peaks: Bool = false, indexPackets: Bool = true,
+                        subtitlePolicy: EmbeddedSubtitlePolicy = .off) -> Self {
         var features: Set<PsychoFrameCapability> = [
-            .packetIndex, .frameTap, .gopRingBuffer, .pipelineTelemetry, .frameTelemetry,
+            .frameTap, .gopRingBuffer, .pipelineTelemetry, .frameTelemetry,
             .inMemoryLibassHotReload, .subtitleBoundingRects, .offClockFrameCapture,
             .boundedRangePlayback, .externalAudioSync, .videoTSCatalog
         ]
+        if indexPackets { features.insert(.packetIndex) }
         if burst { features.insert(.frameStepAudioBurst) }
         if peaks { features.insert(.exactPTSAudioPeaks) }
-        return .init(enabledCapabilities: features, decoderPolicy: decoder, audioOutputEnabled: audio)
+        return .init(enabledCapabilities: features, decoderPolicy: decoder, audioOutputEnabled: audio,
+                     embeddedSubtitlePolicy: subtitlePolicy)
     }
 }
 
@@ -95,15 +98,11 @@ final class Verification {
 
     private func inspect(_ url: URL, _ player: PsychoFrameController) async throws {
         stage = "Local media"
-        let source: MediaSource
-        if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
-            stage = "VIDEO_TS catalog"
-            let titles = try await PsychoFrameTools.catalogDVD(at: url).titles
-            let title = try require(titles.first { !$0.isStub }, "No playable title")
-            try verify(!titles.isEmpty, "\(titles.count) titles, testing #\(title.id)")
-            source = .dvdTitle(folderURL: url, titleIndex: title.id)
-        } else {
-            source = .file(url)
+        let (source, catalog) = try await Session.resolve(url)
+        if let catalog {
+            stage = "DVD catalog"
+            let title = try require(catalog.mainTitle, "No playable title")
+            try verify(!catalog.titles.isEmpty, "\(catalog.titles.count) titles, testing #\(title.id)")
         }
         stage = "Probe"
         let probe = try await PsychoFrameTools.probe(source)
@@ -197,8 +196,12 @@ final class Verification {
         try verify(stepped?.pts == strip[3].pts && back?.pts == frame.pts && elapsed < .milliseconds(5),
                    String(format: "%.3f ms forward, reverse PTS %@", Double(elapsed.components.attoseconds) / 1e15,
                           String(back?.pts.rawPTS ?? -1)))
+        let interactive = Session.interactiveConfiguration(dvd: true)
+        let interactiveAudio = interactive.audioOutputEnabled
+        stage = "Interactive DVD and subtitle policies"
+        try verify(!interactive.isEnabled(.packetIndex) && interactive.embeddedSubtitlePolicy == .respectDefaultFlags
+                   && player.configuration.embeddedSubtitlePolicy == .off && !player.configuration.audioOutputEnabled)
         stage = "Multi-jump and audio controls"
-        let interactiveAudio = Session.interactiveConfiguration().audioOutputEnabled
         await player.setVolume(0.75)
         await player.setMuted(true)
         let controlsOK = interactiveAudio && abs(player.volume - 0.75) < 0.001 && player.isMuted
