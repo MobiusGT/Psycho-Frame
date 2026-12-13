@@ -268,6 +268,10 @@ public actor AudioOutput {
         apply()
     }
 
+    func setTimePitchAlgorithm(_ algorithm: AVAudioTimePitchAlgorithm) {
+        renderer.audioTimePitchAlgorithm = algorithm
+    }
+
     public func setMuted(_ muted: Bool) {
         self.muted = muted
         apply()

@@ -1,0 +1,89 @@
+import AVFoundation
+import CReelDeps
+import ReelCore
+import ReelEngine
+
+public struct FrameStepAudioBurst: Sendable {
+    /// Exact landed frame, before the half-duration centering adjustment.
+    public let pts: RationalTime
+    public let samples: [Float]
+    public let sampleRate: Int
+    public let channelCount: Int
+    public var frameCount: Int { samples.count / channelCount }
+    public var duration: Duration { .seconds(Double(frameCount) / Double(sampleRate)) }
+    let buffer: DecodedAudioBuffer?
+}
+
+extension AudioReader {
+    func burst(pts: RationalTime, offset: CMTime?, duration: Duration) throws -> FrameStepAudioBurst? {
+        let rate = decoder.sampleRate
+        let channels = decoder.channelCount
+        guard rate > 0, channels > 0, duration > .zero, duration <= .seconds(2) else { return nil }
+        let frames = max(1, Int((duration.interval * Double(rate)).rounded()))
+        let streamStart = reader.stream(track)?.pointee.start_time ?? reel_av_nopts()
+        let origin = RationalTime(rawPTS: streamStart == reel_av_nopts() ? 0 : streamStart, timebase: base).cmTime
+        let center = offset.map { origin + pts.cmTime - $0 } ?? pts.rawCMTime
+        let first = center.convertScale(Int32(rate), method: .roundHalfAwayFromZero).value - Int64(frames / 2)
+        let start = MediaTime(value: first, timeBaseNum: 1, timeBaseDen: Int32(rate))
+        let seek = start - max(.milliseconds(100), decoder.preroll)
+        if seek > (reader.startTime ?? .zero) { try reader.seek(toKeyframe: seek) }
+        var samples = Array(repeating: Float.zero, count: frames * channels)
+        try scan { block in
+            guard rate == block.sampleRate, channels == block.channelCount else { throw TimelineError.invalidTrack }
+            let lower = Int(block.startSample - first)
+            let upper = lower + block.frameCount
+            if upper > 0, lower < frames {
+                let pcm = block.interleavedSamples()
+                guard pcm.count == block.frameCount * channels else { throw EngineError.decoderFailed("Missing burst PCM") }
+                let from = max(0, lower)
+                let to = min(frames, upper)
+                samples.replaceSubrange((from * channels)..<(to * channels),
+                                        with: pcm[((from - lower) * channels)..<((to - lower) * channels)])
+            }
+            return upper < frames
+        }
+        let ramp = max(1, min(frames / 2, rate / 200))
+        for index in 0..<ramp {
+            let gain = Float(index) / Float(ramp)
+            for channel in 0..<channels {
+                samples[index * channels + channel] *= gain
+                samples[(frames - index - 1) * channels + channel] *= gain
+            }
+        }
+        let buffer = try decoder.formatDescription.map {
+            try DecodedAudioBuffer.burst(samples: samples, channels: channels, rate: rate, format: $0)
+        }
+        return FrameStepAudioBurst(pts: pts, samples: samples, sampleRate: rate, channelCount: channels, buffer: buffer)
+    }
+}
+
+/// The video synchronizer must remain frozen. Use a separate renderer only for audible steps.
+@MainActor
+final class BurstPlayer {
+    private var playback: Task<Void, Never>?
+
+    func play(_ burst: FrameStepAudioBurst) {
+        stop()
+        playback = Task { await Self.render(burst) }
+    }
+
+    @concurrent
+    private static func render(_ burst: FrameStepAudioBurst) async {
+        guard !Task.isCancelled, let buffer = burst.buffer else { return }
+        let clock = AVSampleBufferRenderSynchronizer()
+        clock.delaysRateChangeUntilHasSufficientMediaData = false
+        guard let output = AudioOutput.attach(to: clock, mode: .playback, sharedRoute: false) else { return }
+        _ = await output.enqueueImmediately(buffer)
+        if !Task.isCancelled {
+            clock.setRate(1, time: .zero)
+            try? await Task.sleep(for: burst.duration + .milliseconds(20))
+        }
+        clock.rate = 0
+        await output.stop()
+    }
+
+    func stop() {
+        playback?.cancel()
+        playback = nil
+    }
+}

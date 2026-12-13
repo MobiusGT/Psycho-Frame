@@ -26,6 +26,18 @@ extension PsychoFrameController {
     /// - Hits inside the decoded GOP ring buffer present in `<5 ms` without re-decoding.
     /// - Steps past buffer bounds refill cleanly around the target frame.
     public func stepFrame(by delta: Int) async throws -> TappedVideoFrame? {
+        cancelActiveRange()
+        let frame = try await landStep(by: delta)
+        if delta != 0 {
+            await syncFollowers(force: true)
+            if configuration.isEnabled(.frameStepAudioBurst) {
+                try await emitStepBurst()
+            }
+        }
+        return frame
+    }
+
+    private func landStep(by delta: Int) async throws -> TappedVideoFrame? {
         guard let engine, opening == nil, let info = mediaInfo else { throw EngineError.notOpen }
         guard info.videoStreamIndex != nil else { throw EngineError.noPlayableStream }
         try Task.checkCancellation()

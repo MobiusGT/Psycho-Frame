@@ -10,9 +10,9 @@ import ReelEngine
 public final class PsychoFrameController {
     public let configuration: PsychoFrameConfiguration
     public let clock = PlaybackClock()
-    public private(set) var mediaInfo: MediaInfo?
+    public internal(set) var mediaInfo: MediaInfo?
     public internal(set) var playbackState: PlaybackState = .idle
-    public private(set) var tracks: TrackState?
+    public internal(set) var tracks: TrackState?
     public private(set) var rate: Double = 1
     public private(set) var packetIndex: VideoPacketIndex?
     public internal(set) var videoContentRect: CGRect = .zero
@@ -61,6 +61,18 @@ public final class PsychoFrameController {
     @ObservationIgnored var streamColor: ColorMetadata = ColorMetadata()
     @ObservationIgnored var streamChroma: AVChromaLocation = AVCHROMA_LOC_UNSPECIFIED
 
+    @ObservationIgnored var activeRange: RangeSession?
+    @ObservationIgnored var followers: [FollowerLink] = []
+    @ObservationIgnored var syncTask: Task<Void, Never>?
+    @ObservationIgnored var syncRevision: UInt64 = 0
+    @ObservationIgnored var subtitleCompositor: (any SubtitleFrameCompositor)?
+    @ObservationIgnored var peakTask: Task<Void, Never>?
+    @ObservationIgnored var burstHandler: (@MainActor @Sendable (FrameStepAudioBurst) -> Void)?
+    @ObservationIgnored var burstPlayer: BurstPlayer?
+    @ObservationIgnored var audioRevision: UInt64 = 0
+    public internal(set) var externalAudioSource: ExternalAudioSource?
+    public internal(set) var audioPeaks: AudioWaveformPeaks?
+
     struct OpenPayload: Sendable {
         let info: MediaInfo
         let packetIndex: VideoPacketIndex?
@@ -73,6 +85,10 @@ public final class PsychoFrameController {
     }
 
     isolated deinit {
+        cancelActiveRange()
+        syncTask?.cancel()
+        peakTask?.cancel()
+        burstPlayer?.stop()
         events?.cancel()
         displayOverrideSyncTask?.cancel()
         ringBuffer?.evictAll()
@@ -134,6 +150,7 @@ public final class PsychoFrameController {
     public func open(_ source: MediaSource) async throws -> MediaInfo {
         let url = try source.url
         try Task.checkCancellation()
+        resetTimeline()
         let previous = engine
         let pending = opening
         events?.cancel()
@@ -249,7 +266,10 @@ public final class PsychoFrameController {
             recomputeVideoContentRect()
             applyLayerDisplayPolicy()
             await syncDisplayOverrides(reapplyPausedFrame: true)
+            guard engine === player else { throw CancellationError() }
             listen(to: player)
+            refreshPeaks()
+            await syncFollowers(force: true)
             return info
         } catch {
             if engine === player {
@@ -273,18 +293,27 @@ public final class PsychoFrameController {
 
     public func play() async {
         guard let engine, opening == nil else { return }
+        burstPlayer?.stop()
         // Evict all GOP ring-buffer frames on Pause -> Play so normal playback carries zero extra footprint.
         ringBuffer?.evictAll()
         activeFrameRawPTS = nil
         await engine.play()
         await updateState(from: engine)
+        await syncFollowers()
     }
 
     public func pause() async {
+        cancelActiveRange()
+        await pauseTransport()
+    }
+
+    func pauseTransport() async {
         guard let engine, opening == nil else { return }
         await engine.pause()
         await updateState(from: engine)
-        if let shown = await engine.currentShownFrame() {
+        guard self.engine === engine else { return }
+        await syncFollowers(force: true)
+        if let shown = await engine.currentShownFrame(), self.engine === engine {
             activeFrameRawPTS = rawPTS(for: shown)
             if let ringBuffer, let entry = makeRingEntry(from: shown) {
                 ringBuffer.seedSingle(entry, atStartOfStream: entry.pts.rawPTS <= streamStartPTS)
@@ -294,6 +323,12 @@ public final class PsychoFrameController {
 
     /// Seek on the normalized timeline. Reel's seek planner works in whole microseconds.
     public func seek(_ time: CMTime) async throws {
+        cancelActiveRange()
+        try await seekTransport(time)
+    }
+
+    func seekTransport(_ time: CMTime) async throws {
+        burstPlayer?.stop()
         guard let engine, opening == nil else { throw EngineError.notOpen }
         guard time.isNumeric, let target = MediaTime(CMTimeAdd(clock.origin, time)) else {
             throw EngineError.openFailed("Invalid seek time")
@@ -302,7 +337,9 @@ public final class PsychoFrameController {
         guard let report = await engine.seekAndWait(.exact(target)) else { throw EngineError.decoderFailed("Seek timed out") }
         guard !report.cancelled, self.engine === engine else { throw CancellationError() }
         await updateState(from: engine)
-        if let landed = await engine.lastLandedFrame() {
+        let landed = await engine.lastLandedFrame()
+        guard await engine.currentGeneration == report.generation, self.engine === engine else { throw CancellationError() }
+        if let landed, playbackState != .playing {
             let landedRaw = rawPTS(for: landed)
             activeFrameRawPTS = landedRaw
             if let ringBuffer {
@@ -316,6 +353,7 @@ public final class PsychoFrameController {
             ringBuffer?.evictAll()
             activeFrameRawPTS = nil
         }
+        await syncFollowers(force: true)
     }
 
     /// Toggles deinterlacing at runtime (flushes ring buffer and refreshes paused frame when open).
@@ -340,9 +378,13 @@ public final class PsychoFrameController {
         await engine.setMuted(configuration.slowMotionAudioPolicy.mutes(at: speed))
         guard self.engine === engine, rate == speed else { return }
         await engine.setRate(speed)
+        await syncFollowers()
     }
 
     public func close() async {
+        resetTimeline()
+        let linked = followers
+        followers.removeAll()
         let player = engine
         let pending = opening
         pending?.cancel()
@@ -369,6 +411,7 @@ public final class PsychoFrameController {
         playbackState = .idle
         _ = await pending?.result
         await player?.close()
+        for link in linked { await link.controller?.pause() }
     }
 
     private func updateState(from player: PlaybackEngine) async {
@@ -381,8 +424,22 @@ public final class PsychoFrameController {
             for await event in player.events {
                 guard let self, self.engine === player, !Task.isCancelled else { return }
                 switch event {
-                case .stateChanged: await self.updateState(from: player)
-                case .tracksChanged(let tracks): self.tracks = tracks
+                case .stateChanged:
+                    await self.updateState(from: player)
+                    if self.playbackState == .playing, self.syncTask == nil, !self.followers.isEmpty {
+                        await self.syncFollowers()
+                    }
+                case .tracksChanged:
+                    let selection = await player.trackState
+                    if self.engine === player { self.tracks = selection }
+                case .ended:
+                    if await player.playbackState == .ended, self.engine === player {
+                        if let session = self.activeRange {
+                            await self.rangeEnded(session)
+                        } else {
+                            await self.syncFollowers()
+                        }
+                    }
                 case .decoderChanged(let kind, _): self.mediaInfo?.videoDecoder = kind
                 default: break
                 }
@@ -401,6 +458,7 @@ extension PsychoFrameConfiguration {
             discoversExternalSubtitles: false, prefetchesSubtitles: false, hybridDecoding: false
         )
         settings.embedded = true
+        settings.timePitchAlgorithm = audioTimePitchPolicy.algorithm
         settings.rawVideo = decoderPolicy == .forceSoftwareRaw
         settings.integratesWithSystemMediaControls = integratesWithSystemMediaControls
         settings.allowsPictureInPicture = allowsPictureInPicture

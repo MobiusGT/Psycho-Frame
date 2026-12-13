@@ -15,6 +15,11 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     case zeroCopyYCbCrFrameTap
     case rawInterlacedSoftwareDecode
     case inMemoryLibassHotReload
+    case boundedRangePlayback
+    case frameStepAudioBurst
+    case sourceSwap
+    case clockSync
+    case offClockFrameCapture
     case externalAudioSync
     case videoTSCatalog
     case pipelineTelemetry
@@ -26,6 +31,8 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     /// Shorthand alias for `.zeroCopyYCbCrFrameTap`.
     public static let frameTap: PsychoFrameCapability = .zeroCopyYCbCrFrameTap
 
+    public static let audioPeakTap: PsychoFrameCapability = .exactPTSAudioPeaks
+
     /// True when this capability requires the GPL build flavor.
     public var requiresGPLFlavor: Bool {
         self == .videoTSCatalog
@@ -36,6 +43,10 @@ public enum DecoderPolicy: Sendable, Hashable {
     case automatic
     /// Decode with libavcodec, preserving fields and native YCbCr samples.
     case forceSoftwareRaw
+}
+
+public enum AudioTimePitchPolicy: String, Sendable, Hashable, CaseIterable {
+    case timeDomain, spectral, varispeed
 }
 
 public enum SlowMotionAudioPolicy: Sendable, Hashable {
@@ -64,6 +75,9 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
     public let enabledCapabilities: Set<PsychoFrameCapability>
     public let decoderPolicy: DecoderPolicy
     public let audioOutputEnabled: Bool
+    public let audioTimePitchPolicy: AudioTimePitchPolicy
+    public let frameStepAudioBurstDuration: Duration
+    public let audioPeakBucketCount: Int
     public let slowMotionAudioPolicy: SlowMotionAudioPolicy
     /// Default false: embedded players never register Now Playing metadata or hijack hardware media keys.
     public let integratesWithSystemMediaControls: Bool
@@ -83,6 +97,9 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         decoderPolicy: DecoderPolicy = .automatic,
         audioOutputEnabled: Bool = true,
         slowMotionAudioPolicy: SlowMotionAudioPolicy = .pitchCorrected,
+        audioTimePitchPolicy: AudioTimePitchPolicy = .timeDomain,
+        frameStepAudioBurstDuration: Duration = .milliseconds(60),
+        audioPeakBucketCount: Int = 1_024,
         integratesWithSystemMediaControls: Bool = false,
         allowsPictureInPicture: Bool = false,
         gopRingBufferMaxFrames: Int = PsychoFrameConfiguration.defaultGOPRingBufferMaxFrames,
@@ -94,6 +111,9 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         self.enabledCapabilities = raw ? enabledCapabilities.union([.rawInterlacedSoftwareDecode]) : enabledCapabilities
         self.decoderPolicy = raw ? .forceSoftwareRaw : .automatic
         self.audioOutputEnabled = audioOutputEnabled
+        self.audioTimePitchPolicy = audioTimePitchPolicy
+        self.frameStepAudioBurstDuration = frameStepAudioBurstDuration
+        self.audioPeakBucketCount = max(1, audioPeakBucketCount)
         self.slowMotionAudioPolicy = slowMotionAudioPolicy
         self.integratesWithSystemMediaControls = integratesWithSystemMediaControls
         self.allowsPictureInPicture = allowsPictureInPicture

@@ -4,21 +4,17 @@ import ReelCore
 import ReelEngine
 
 public enum PsychoFrameTools {
-    public static func probe(_ source: MediaSource) async throws -> MediaProbeResult {
-        try await MediaProber.probe(source)
-    }
-}
-
-public enum MediaProber {
-    /// Each probe owns a format context and interrupt for the duration of this call.
+    /// Each job owns its demuxer, including its blocking I/O interrupt callback.
     @concurrent
-    public static func probe(_ source: MediaSource) async throws -> MediaProbeResult {
+    static func withReader<Result: Sendable>(
+        _ source: MediaSource, _ body: @Sendable (ReelEngine.MediaSource) throws -> Result
+    ) async throws -> Result {
         let interrupt = ReadInterrupt()
         return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
             do {
+                try Task.checkCancellation()
                 let reader = try ReelEngine.MediaSource(url: source.url, interrupt: interrupt, trackLog: false)
-                let result = try inspect(reader)
+                let result = try body(reader)
                 try Task.checkCancellation()
                 return result
             } catch {
@@ -28,6 +24,18 @@ public enum MediaProber {
         } onCancel: {
             interrupt.abort()
         }
+    }
+
+    public static func probe(_ source: MediaSource) async throws -> MediaProbeResult {
+        try await MediaProber.probe(source)
+    }
+}
+
+public enum MediaProber {
+    /// Each probe owns a format context and interrupt for the duration of this call.
+    @concurrent
+    public static func probe(_ source: MediaSource) async throws -> MediaProbeResult {
+        try await PsychoFrameTools.withReader(source) { try inspect($0) }
     }
 
     private static func inspect(_ reader: ReelEngine.MediaSource) throws -> MediaProbeResult {
@@ -108,7 +116,7 @@ public enum MediaProber {
         return ColorMetadata(color, chroma: parameters.pointee.chroma_location, depth: depth)
     }
 
-    private static func pixelCrop(_ parameters: AVCodecParameters) -> PixelCrop {
+    static func pixelCrop(_ parameters: AVCodecParameters) -> PixelCrop {
         guard let side = av_packet_side_data_get(parameters.coded_side_data, parameters.nb_coded_side_data, AV_PKT_DATA_FRAME_CROPPING),
               side.pointee.size >= 16, let bytes = side.pointee.data else { return .zero }
         func inset(_ offset: Int) -> Int {

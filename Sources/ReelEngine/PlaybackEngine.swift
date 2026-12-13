@@ -53,6 +53,7 @@ public actor PlaybackEngine: PlayerEngine {
         /// unless `REEL_ALLOW_AUDIO=1`, and then a silent one.
         public var audioMode: AudioOutput.Mode
         package var embedded = false
+        package var timePitchAlgorithm: AVAudioTimePitchAlgorithm = .timeDomain
         package var rawVideo = false
         package var integratesWithSystemMediaControls = false
         package var allowsPictureInPicture = false
@@ -185,6 +186,7 @@ public actor PlaybackEngine: PlayerEngine {
     }
 
     struct AudioSession {
+        var externalURL: URL?
         let thread: AudioDecodeThread
         let streamIndex: Int
         let codec: String
@@ -265,13 +267,13 @@ public actor PlaybackEngine: PlayerEngine {
     private var feederTask: Task<VideoFeedState, Never>?
     var parkedFeed: VideoFeedState?
     private var presenterTask: Task<Void, Never>?
-    private var audioConsumerTask: Task<Void, Never>?
+    var audioConsumerTask: Task<Void, Never>?
     private var audioFeedTask: Task<Void, Never>?
     private var tickerTask: Task<Void, Never>?
     private var backgroundExactTask: Task<Void, Never>?
     private var audioResumeTask: Task<Void, Never>?
     private var scrubWatchdogTask: Task<Void, Never>?
-    private var audioEventsTask: Task<Void, Never>?
+    var audioEventsTask: Task<Void, Never>?
     /// The display layer the video receiver feeds: the app's, or a standalone one.
     private var videoLayer: VideoLayerHolder?
     /// While occluded the layer leaves the synchronizer (`detachVideoRenderer`).
@@ -281,7 +283,7 @@ public actor PlaybackEngine: PlayerEngine {
     // M2 state (design sections 8, 9.7 to 9.12).
     /// Subtitle rendering on its own serial queue; the app's layer is attached to it.
     public nonisolated let subtitlePresenter: SubtitlePresenter
-    private var audioDelay = MediaTime.zero
+    var audioDelay = MediaTime.zero
     private var loop = LoopState.off
     private var loopBoundaryObserver: Any?
     /// B's boundary observer fires here rather than on the main queue, which the app's UI (and a
@@ -511,7 +513,7 @@ public actor PlaybackEngine: PlayerEngine {
         trace("open: decoders and outputs ready")
         let start = demuxer.keyframeIndex.first?.pts ?? demuxer.store.storedKeyframes.first ?? info.startTime ?? .zero
         var tracks = TrackState(info: info, external: external)
-        tracks.selectedAudio = audio?.streamIndex
+        tracks.selectedAudio = videoOnly ? info.audioStreamIndex : audio?.streamIndex
         if configuration.embedded { tracks.selectedSubtitle = .off }
         let subtitles = SubtitleTrackStore()
         session = Session(
@@ -807,12 +809,13 @@ public actor PlaybackEngine: PlayerEngine {
         await shared.audioOutput.withLock({ $0 })?.setVolume(self.volume)
     }
 
-    private func attachAudioIfNeeded() async {
+    func attachAudioIfNeeded() async {
         if configuration.embedded, muted || configuration.audioMode == .headless { return }
         if shared.audioOutput.withLock({ $0 }) == nil,
            let output = AudioOutput.attach(to: synchronizer, mode: configuration.audioMode,
                                            environment: configuration.environment, sharedRoute: !configuration.embedded) {
             // Attached before the first enqueue, so the clock follows the audio device.
+            await output.setTimePitchAlgorithm(configuration.timePitchAlgorithm)
             await output.setVolume(volume)
             await output.setMuted(muted)
             shared.audioOutput.withLock { $0 = output }
@@ -829,12 +832,7 @@ public actor PlaybackEngine: PlayerEngine {
         if configuration.embedded, self.muted != muted {
             self.muted = muted
             if muted {
-                audioEventsTask?.cancel()
-                let output = shared.audioOutput.withLock { current in
-                    defer { current = nil }
-                    return current
-                }
-                await output?.detach(from: synchronizer)
+                await detachAudioOutput()
             } else if session?.audio != nil {
                 await attachAudioIfNeeded()
                 await restartAudio()
@@ -1346,7 +1344,7 @@ public actor PlaybackEngine: PlayerEngine {
         }.value
     }
 
-    private func emitTracks() {
+    func emitTracks() {
         guard let tracks = session?.tracks else { return }
         eventSink.yield(.tracksChanged(tracks))
     }
@@ -1665,8 +1663,8 @@ public actor PlaybackEngine: PlayerEngine {
         }
     }
 
-    private func makeAudioSession(_ demuxer: Demuxer, streamIndex index: Int) -> AudioSession? {
-        guard let parameters = demuxer.streamParameters[index] ?? demuxer.audioParameters.flatMap({ $0.streamIndex == index ? $0 : nil })
+    func makeAudioSession(_ demuxer: Demuxer, streamIndex index: Int, external: CodecParameters? = nil) -> AudioSession? {
+        guard let parameters = external ?? demuxer.streamParameters[index] ?? demuxer.audioParameters.flatMap({ $0.streamIndex == index ? $0 : nil })
         else { return nil }
         let decoder: AudioDecoder
         do {
@@ -1767,6 +1765,7 @@ public actor PlaybackEngine: PlayerEngine {
         shared.formatDecoders.withLock { $0?.invalidateAll(); $0 = nil }
         shared.tileCheck.withLock { $0 = nil }
         current.video?.sink.finish()
+        if current.audio?.externalURL != nil { await audioFeedTask?.value }
         current.audio?.thread.stop()
         current.demuxer.stop()
         presenterTask = nil
@@ -2229,7 +2228,11 @@ public actor PlaybackEngine: PlayerEngine {
             rate: { Double(synchronizer.rate) }
         )
         audioFeedTask = Task.detached(priority: .userInitiated) {
-            await feeder.run(generation: generation, from: target, awaitDemuxerSeek: awaitDemuxerSeek)
+            if let url = audio.externalURL {
+                await feeder.runExternal(url, generation: generation, from: target)
+            } else {
+                await feeder.run(generation: generation, from: target, awaitDemuxerSeek: awaitDemuxerSeek)
+            }
         }
     }
 
@@ -2387,7 +2390,7 @@ public actor PlaybackEngine: PlayerEngine {
     /// Restarts audio at the clock in the current generation, so video is not disturbed: after a
     /// device change, an audio track switch (`replaced` is the old session, already swapped out)
     /// or a new audio delay.
-    private func restartAudio(replaced: AudioSession? = nil, oldConsumer: Task<Void, Never>? = nil) async {
+    func restartAudio(replaced: AudioSession? = nil, oldConsumer: Task<Void, Never>? = nil) async {
         audioRestartsInFlight += 1
         defer { audioRestartsInFlight -= 1 }
         // The old feeder must be gone before the reset: it shares this generation, so a packet it
@@ -2603,13 +2606,13 @@ public actor PlaybackEngine: PlayerEngine {
         let videoDone = videoStoppedForOcclusion || current.video.map { video in
             shared.videoEnded.load(ordering: .acquiring) && video.credits.available == video.credits.limit
         } ?? true
-        let audioDone = current.audio == nil || shared.audioEnded.load(ordering: .acquiring)
+        let audioDone = current.audio == nil || current.audio?.externalURL != nil || shared.audioEnded.load(ordering: .acquiring)
         guard videoDone, audioDone else { return }
         guard let end = PlaybackEngine.endTime(
             videoStoppedForOcclusion: videoStoppedForOcclusion,
             demuxedVideoEnd: current.demuxer.store.videoEndOfFile,
             decodedVideoEnd: shared.lastVideoEnd.withLock { $0 },
-            audioEnd: shared.lastAudioEnd.withLock { $0 },
+            audioEnd: current.audio?.externalURL == nil ? shared.lastAudioEnd.withLock { $0 } : nil,
             containerEnd: current.info.duration.map { (current.info.startTime ?? .zero) + $0 }
         ) else { return }
         guard now + .milliseconds(20) >= end else { return }
@@ -2875,7 +2878,7 @@ struct PacedAudioFeeder: Sendable {
 
     /// Sleeps while the packet at `time` is more than `readAhead` ahead of the clock, waking when
     /// `refillAhead` is left. False when the run went stale meanwhile.
-    private func waitUntilDue(_ time: MediaTime, target: MediaTime, stale: () -> Bool) async -> Bool {
+    func waitUntilDue(_ time: MediaTime, target: MediaTime, stale: () -> Bool) async -> Bool {
         while time > max(clock(), target) + PacedAudioFeeder.readAhead {
             let speed = rate()
             let wait: Double
