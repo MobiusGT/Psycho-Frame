@@ -23,7 +23,7 @@ struct DVDTitleOpenSpec: Sendable, Hashable {
 /// 1. Disc root containing `VIDEO_TS/` (or `video_ts/`).
 /// 2. The `VIDEO_TS/` folder itself.
 /// 3. A flat folder directly containing `VIDEO_TS.IFO` and `.VOB` files.
-enum DVDFolderResolver {
+public enum DVDFolderResolver {
     static func resolve(_ folderURL: URL) throws -> ResolvedDVDFolder {
         guard folderURL.isFileURL else {
             throw PsychoFrameError.invalidDVDFolder("A local file URL is required.")

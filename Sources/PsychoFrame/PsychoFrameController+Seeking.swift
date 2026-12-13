@@ -63,6 +63,7 @@ extension PsychoFrameController {
         guard engine != nil, opening == nil, time.isNumeric else { return }
         cancelActiveRange()
         let clamped = clampTimelineTime(time)
+        cancelIndexing()
         seekRevision &+= 1
         let revision = seekRevision
         pendingCoalescedSeek = (clamped, exact)
@@ -77,6 +78,7 @@ extension PsychoFrameController {
     // MARK: - Internal Coalescing & Helpers
 
     func beginSeekGeneration(targetSeconds: Double?, cancelCoalescedTask: Bool = true) -> UInt64 {
+        cancelIndexing()
         seekRevision &+= 1
         if cancelCoalescedTask {
             coalescedSeekTask?.cancel()
@@ -147,6 +149,7 @@ extension PsychoFrameController {
             await performCoalescedScrub(request.time, revision: revision)
         }
         if seekRevision == revision {
+            startIndexing(afterSeek: true)
             coalescedSeekTask = nil
         }
     }
@@ -169,6 +172,7 @@ extension PsychoFrameController {
 
     private func scrubTransport(_ time: CMTime) async throws {
         let revision = beginSeekGeneration(targetSeconds: clampedSecondsIfValid(time))
+        defer { if seekRevision == revision { startIndexing(afterSeek: true) } }
         burstPlayer?.stop()
         guard let engine, opening == nil else { throw EngineError.notOpen }
         guard time.isNumeric else { throw EngineError.openFailed("Invalid seek time") }

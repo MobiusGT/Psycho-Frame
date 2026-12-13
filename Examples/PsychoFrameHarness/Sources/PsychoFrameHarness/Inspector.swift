@@ -179,8 +179,8 @@ private struct Tools: View {
     @State private var subtitles = true
 
     var body: some View {
-        if case .dvdTitle(let url, let title, _) = session.source {
-            Picker("DVD title", selection: Binding(get: { title }, set: { session.open(url, title: $0) })) {
+        if case .dvdTitle(_, let title, _) = session.source {
+            Picker("DVD title", selection: Binding(get: { title }, set: { session.selectTitle($0) })) {
                 ForEach(session.titles) { item in
                     Text("#\(item.id)  \(item.chapters.count) chapters").tag(item.id).disabled(item.isStub)
                 }

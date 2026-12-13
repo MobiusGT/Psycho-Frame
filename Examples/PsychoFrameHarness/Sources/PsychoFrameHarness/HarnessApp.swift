@@ -39,7 +39,7 @@ struct Workspace: View {
                 .padding(16)
                 Viewer(session: session)
                     .dropDestination(for: URL.self, isEnabled: session.acceptsMedia) { urls, _ in
-                        if let url = urls.first { session.open(url) }
+                        if !urls.isEmpty { session.open(urls) }
                     }
                 Transport(session: session)
                     .disabled(!session.loaded || session.loading)
@@ -144,7 +144,7 @@ private struct Viewer: View {
                 PsychoFrameViewport(controller: session.player) { content = $0 }
                 if !session.loaded {
                     ContentUnavailableView("Drop media here", systemImage: "film.stack",
-                        description: Text("Choose a media file, VIDEO_TS folder or DVD .iso image."))
+                        description: Text("Choose media, paired IFO/BUP/VOB files, a VIDEO_TS folder or a DVD ISO."))
                 } else if session.player.mediaInfo?.videoStreamIndex == nil {
                     ContentUnavailableView(session.filename, systemImage: "waveform")
                 } else {

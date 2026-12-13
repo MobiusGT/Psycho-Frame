@@ -15,13 +15,6 @@ struct RenderedSubtitleOutput: Sendable {
     let dynamicRangePolicy: SubtitleDynamicRangePolicy
 }
 
-/// Decoded embedded subtitle payload read off the main actor for a single container stream.
-enum LoadedEmbeddedSubtitlePayload: Sendable {
-    case text(EmbeddedTextTrackSpec)
-    case bitmap(BitmapSubtitleTimeline)
-    case dvd(PacketStore, CodecParameters, MediaTime, MediaSource, URL?)
-}
-
 /// Decoded embedded text event retaining optional Matroska `ReadOrder` for faithful libass ordering.
 struct EmbeddedTextEvent: Sendable, Hashable {
     let start: MediaTime
@@ -384,8 +377,7 @@ actor PsychoFrameSubtitleEngine {
     private var liveScripts: [LiveASSSlot: String] = [:]
     private var activeSlot: LiveASSSlot = .primary
     private var embeddedTextSpec: EmbeddedTextTrackSpec?
-    private var embeddedBitmapTimeline: BitmapSubtitleTimeline?
-    private var dvdSubtitles: DVDSubtitleStream?
+    private var embedded: EmbeddedSubtitleStream?
     private var embeddedFonts: [FontEntry] = []
     private var registeredFonts: [FontEntry] = []
     private var visibility = SubtitleVisibility(embedded: true, liveOverride: true)
@@ -500,28 +492,35 @@ actor PsychoFrameSubtitleEngine {
 
     // MARK: - Embedded Tracks & Visibility
 
-    func setEmbeddedTrack(_ payload: LoadedEmbeddedSubtitlePayload?) throws {
-        if let existing = context.embeddedTextTrack {
-            ass_free_track(existing)
-            context.embeddedTextTrack = nil
-        }
-        embeddedTextSpec = nil
-        embeddedBitmapTimeline = nil
-        dvdSubtitles = nil
+    func setEmbeddedTrack(_ track: EmbeddedSubtitleTrack?) throws {
+        let next = try track.map(EmbeddedSubtitleStream.init)
+        try installText(nil)
+        embedded = next
+    }
 
-        if let payload {
-            switch payload {
-            case .text(let spec):
-                embeddedTextSpec = spec
-                context.embeddedTextTrack = try context.buildEmbeddedTextTrack(spec)
-            case .dvd(let packets, let parameters, let origin, let source, let cssPath):
-                dvdSubtitles = try DVDSubtitleStream(packets: packets, parameters: parameters, origin: origin,
-                                                     source: source, cssPath: cssPath)
-            case .bitmap(let timeline):
-                embeddedBitmapTimeline = timeline
-            }
-        }
+    private func installText(_ spec: EmbeddedTextTrackSpec?) throws {
+        let track = try spec.map(context.buildEmbeddedTextTrack)
+        if let existing = context.embeddedTextTrack { ass_free_track(existing) }
+        context.embeddedTextTrack = track
+        embeddedTextSpec = spec
         invalidateRenderCache()
+    }
+
+    /// Only cold seeks and late selections can lack the start of an active cue.
+    /// Never read the file for ordinary playback, warm seeks or initial selection.
+    func backfill(at time: MediaTime) async throws {
+        guard let current = embedded else { return }
+        let track = current.track
+        let target = time + track.origin
+        let epoch = track.store.epoch
+        guard current.backfilledEpoch != epoch, let first = track.store.storedRange?.lowerBound,
+              first > max(track.origin, target - EmbeddedSubtitleTrack.lookBehind) else { return }
+        let prefix = try await PsychoFrameTools.withReader(track.source, dvdCSSLibraryPath: track.cssPath) { reader in
+            try EmbeddedSubtitleTrack.window(in: reader, stream: track.parameters.streamIndex, at: target, origin: track.origin)
+                .filter { ($0.time ?? first) < first }
+        }
+        guard current === embedded, track.store.epoch == epoch else { return }
+        try current.reset(with: prefix)
     }
 
     func setVisibility(embedded: Bool, liveOverride: Bool) {
@@ -533,7 +532,7 @@ actor PsychoFrameSubtitleEngine {
 
     func hasActiveVisibleSubtitles() -> Bool {
         let hasLive = visibility.liveOverride && context.liveTracks[activeSlot] != nil
-        let hasEmbedded = visibility.embedded && (context.embeddedTextTrack != nil || embeddedBitmapTimeline != nil || dvdSubtitles != nil)
+        let hasEmbedded = visibility.embedded && embedded != nil
         return hasLive || hasEmbedded
     }
 
@@ -567,7 +566,8 @@ actor PsychoFrameSubtitleEngine {
         isVideoHDR: Bool,
         includeBoundingRects: Bool,
         allowCache: Bool = true,
-        captureTimeline: BitmapSubtitleTimeline? = nil
+        captureTimeline: BitmapSubtitleTimeline? = nil,
+        captureText: UnsafeMutablePointer<ASS_Track>? = nil
     ) -> RenderedSubtitleOutput {
         let policy = SubtitleDynamicRangePolicy(referenceWhiteNits: referenceWhiteNits, isVideoHDR: isVideoHDR)
         let renderW = max(1, geometry.renderSize.width)
@@ -576,8 +576,12 @@ actor PsychoFrameSubtitleEngine {
         let storageH = max(1, geometry.storageSize.height)
         let clampedMs = max(0, timestampMs)
 
-        let embeddedText = visibility.embedded ? context.embeddedTextTrack : nil
-        let embeddedBitmap = visibility.embedded ? (captureTimeline ?? dvdSubtitles?.readAvailable() ?? embeddedBitmapTimeline) : nil
+        if allowCache, visibility.embedded, let spec = try? embedded?.readAvailable() {
+            try? installText(spec)
+        }
+        let embeddedText = visibility.embedded ? (allowCache ? context.embeddedTextTrack : captureText) : nil
+        let liveBitmap = embedded?.track.format.isBitmap == true ? embedded?.timeline : nil
+        let embeddedBitmap = visibility.embedded ? (allowCache ? liveBitmap : captureTimeline) : nil
         let liveTrack = visibility.liveOverride ? context.liveTracks[activeSlot] : nil
 
         if embeddedText == nil, embeddedBitmap == nil, liveTrack == nil {
@@ -610,7 +614,7 @@ actor PsychoFrameSubtitleEngine {
                 )
             }
             if let embeddedText, liveTrack == nil {
-                let usesDefault = embeddedTextSpec?.format.usesDefaultStyle ?? false
+                let usesDefault = embedded?.track.format.usesDefaultStyle ?? false
                 return renderSingleASSTrack(
                     embeddedText,
                     usesDefaultStyle: usesDefault,
@@ -663,7 +667,7 @@ actor PsychoFrameSubtitleEngine {
                 }
             }
         } else if let embeddedText {
-            let usesDefault = embeddedTextSpec?.format.usesDefaultStyle ?? false
+            let usesDefault = embedded?.track.format.usesDefaultStyle ?? false
             let rendered = renderSingleASSTrack(
                 embeddedText,
                 usesDefaultStyle: usesDefault,
@@ -726,16 +730,19 @@ actor PsychoFrameSubtitleEngine {
     }
 
     /// Off-clock compositing onto a decoded `CGImage` without mutating any live playback state.
-    func composite(onto baseImage: CGImage, atMs timestampMs: Int64, isVideoHDR: Bool) async throws -> CGImage {
-        // An off-clock still can be outside the live packet window.
+    func composite(onto baseImage: CGImage, atMs timestampMs: Int64, isVideoHDR: Bool,
+                   packets: [Packet]) throws -> CGImage {
         var captureTimeline: BitmapSubtitleTimeline?
-        if visibility.embedded, let dvd = dvdSubtitles {
-            let payload = try await ContainerSubtitleLoader.loadEmbeddedTrack(
-                from: dvd.source, streamIndex: dvd.streamIndex, format: .vobsub, title: nil, language: nil,
-                videoOrigin: dvd.origin, dvdCSSLibraryPath: dvd.cssPath, captureTime: .milliseconds(timestampMs)
-            )
-            guard dvd === dvdSubtitles else { throw CancellationError() }
-            if case .bitmap(let timeline) = payload { captureTimeline = timeline }
+        var captureText: UnsafeMutablePointer<ASS_Track>?
+        defer { if let captureText { ass_free_track(captureText) } }
+        if visibility.embedded, let track = embedded?.track {
+            let snapshot = try EmbeddedSubtitleStream(track)
+            for packet in packets where packet.streamIndex == track.parameters.streamIndex { snapshot.consume(packet) }
+            if let spec = snapshot.textSpec() {
+                captureText = try context.buildEmbeddedTextTrack(spec)
+            } else {
+                captureTimeline = snapshot.timeline
+            }
         }
         let geometry = SubtitleRenderGeometry.exactFrame(width: baseImage.width, height: baseImage.height)
         let output = renderFrame(
@@ -744,7 +751,7 @@ actor PsychoFrameSubtitleEngine {
             isVideoHDR: isVideoHDR,
             includeBoundingRects: false,
             allowCache: false,
-            captureTimeline: captureTimeline
+            captureTimeline: captureTimeline, captureText: captureText
         )
         guard let bitmap = output.bitmap else { return baseImage }
         return Self.compose(frame: baseImage, subtitle: bitmap) ?? baseImage
@@ -1259,16 +1266,14 @@ enum ContainerSubtitleLoader {
     /// in memory without touching disk.
     @concurrent
     static func extractEmbeddedFonts(
-        from source: MediaSource,
-        dvdCSSLibraryPath: URL? = nil
+        from demuxer: Demuxer
     ) async throws -> [(name: String, data: Data)] {
-        try await PsychoFrameTools.withReader(source, dvdCSSLibraryPath: dvdCSSLibraryPath) { reader in
+        try demuxer.withAttachmentHeaders { headers in
             var fonts: [(name: String, data: Data)] = []
-            for index in 0..<reader.streamCount {
+            for stream in headers {
                 try Task.checkCancellation()
-                guard let stream = reader.stream(index),
-                      let codecpar = stream.pointee.codecpar,
-                      codecpar.pointee.codec_type == AVMEDIA_TYPE_ATTACHMENT,
+                let index = stream.pointee.index
+                guard let codecpar = stream.pointee.codecpar,
                       let extradata = codecpar.pointee.extradata,
                       codecpar.pointee.extradata_size > 0 else { continue }
                 let filename = metadataValue(stream.pointee.metadata, key: "filename") ?? "attachment-\(index).ttf"
@@ -1304,93 +1309,6 @@ enum ContainerSubtitleLoader {
             }
         }
         return resolved
-    }
-
-    /// Decodes one embedded text or bitmap subtitle stream off the main actor using an isolated
-    /// `AVFormatContext` and `SubtitleDecoder` (zero global state, zero disk writes).
-    @concurrent
-    static func loadEmbeddedTrack(
-        from source: MediaSource,
-        streamIndex: Int,
-        format: SubtitleFormat,
-        title: String?,
-        language: String?,
-        videoOrigin: MediaTime,
-        dvdCSSLibraryPath: URL? = nil,
-        captureTime: MediaTime? = nil
-    ) async throws -> LoadedEmbeddedSubtitlePayload {
-        try await PsychoFrameTools.withReader(source, dvdCSSLibraryPath: dvdCSSLibraryPath) { reader in
-            guard let stream = reader.stream(streamIndex),
-                  let codecpar = stream.pointee.codecpar,
-                  codecpar.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE else {
-                throw TimelineError.invalidTrack
-            }
-            if let captureTime {
-                // Keep video packets to bound the read even when subtitles are sparse.
-                let start = captureTime + videoOrigin - .seconds(60)
-                if start > .zero { try reader.seek(toKeyframe: start) }
-            } else {
-                for index in 0..<reader.streamCount where index != streamIndex {
-                    reader.stream(index)?.pointee.discard = AVDISCARD_ALL
-                }
-            }
-            let decoder = try SubtitleDecoder(
-                parameters: codecpar,
-                streamIndex: streamIndex,
-                timeBase: Rational(stream.pointee.time_base.num, stream.pointee.time_base.den),
-                fileName: source.displayFileName,
-                title: title,
-                language: language
-            )
-            let shiftOrigin = videoOrigin > .zero ? videoOrigin : .zero
-            if decoder.isBitmap {
-                var timeline = BitmapSubtitleTimeline()
-                while let packet = try reader.readPacket() {
-                    try Task.checkCancellation()
-                    if let captureTime, packet.streamIndex == reader.videoStreamIndex,
-                       let pts = packet.time, pts > captureTime + shiftOrigin + .seconds(1) { break }
-                    guard packet.streamIndex == streamIndex else { continue }
-                    if var set = try? decoder.decodeBitmap(packet) {
-                        if shiftOrigin > .zero, set.start >= shiftOrigin {
-                            set.start = set.start - shiftOrigin
-                            if let end = set.end {
-                                set.end = max(set.start, end - shiftOrigin)
-                            }
-                        }
-                        timeline.insert(set)
-                    }
-                }
-                return .bitmap(timeline)
-            } else {
-                let isMatroskaASS = format == .ass && reader.formatName.contains("matroska")
-                var events: [SubtitleTextEvent] = []
-                var readOrders: [Int?] = []
-                while let packet = try reader.readPacket() {
-                    try Task.checkCancellation()
-                    guard packet.streamIndex == streamIndex else { continue }
-                    // Matroska S_TEXT/ASS packets store event duration solely in BlockDuration;
-                    // 0-duration packets never render in ASS and must not become 5-second default cues.
-                    if isMatroskaASS, packet.rawDuration <= 0 { continue }
-                    let sourcePacket = SubtitleSourcePacket(packet)
-                    let packetReadOrder = format == .ass ? parseMatroskaASSReadOrder(from: sourcePacket.data) : nil
-                    guard let update = try? decoder.decodeText(sourcePacket) else { continue }
-                    switch update {
-                    case .added(let added):
-                        events.append(contentsOf: added)
-                        readOrders.append(contentsOf: Array(repeating: packetReadOrder, count: added.count))
-                    case .replaced(let replaced, _):
-                        events = replaced
-                        readOrders = Array(repeating: nil, count: replaced.count)
-                    }
-                }
-                let normalized = normalizeEmbeddedTextEvents(
-                    events,
-                    readOrders: readOrders,
-                    shiftOrigin: shiftOrigin
-                )
-                return .text(EmbeddedTextTrackSpec(header: decoder.header, format: format, events: normalized))
-            }
-        }
     }
 
     private struct DedupeKey: Hashable {
@@ -1454,7 +1372,7 @@ enum ContainerSubtitleLoader {
         }
     }
 
-    private static func parseMatroskaASSReadOrder(from data: Data) -> Int? {
+    static func parseMatroskaASSReadOrder(from data: Data) -> Int? {
         guard let commaIndex = data.firstIndex(of: UInt8(ascii: ",")),
               commaIndex > data.startIndex else { return nil }
         let prefix = data[data.startIndex..<commaIndex]

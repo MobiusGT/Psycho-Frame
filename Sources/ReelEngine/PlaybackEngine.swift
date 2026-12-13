@@ -489,6 +489,9 @@ public actor PlaybackEngine: PlayerEngine {
         let external: [SubtitleTrack]
         do {
             (demuxer, external) = try await openDemuxer(url, preferredVideoStream: preferredVideoStream, inputFormat: inputFormat)
+        } catch is CancellationError {
+            setState(.idle)
+            throw CancellationError()
         } catch {
             try fail(error, url: url)
         }
@@ -562,7 +565,8 @@ public actor PlaybackEngine: PlayerEngine {
         let volumeCheck = self.volumeCheck
         let interrupt = ReadInterrupt()
         interrupt.setDeadline(after: timeout)
-        let outcome = await PlaybackEngine.blockingResult(within: timeout + .seconds(1)) { () throws -> (Demuxer, [SubtitleTrack]) in
+        let observeProbe = MediaSource.observeProbe
+        let work: @Sendable () throws -> (Demuxer, [SubtitleTrack]) = {
             if let delay {
                 let until = ContinuousClock.now + delay
                 while ContinuousClock.now < until {
@@ -570,15 +574,21 @@ public actor PlaybackEngine: PlayerEngine {
                     Thread.sleep(forTimeInterval: 0.005)
                 }
             }
-            let demuxer = try Demuxer(
-                url: url, limits: limits, preferredVideoStream: preferredVideoStream,
-                interrupt: interrupt, volumeCheck: volumeCheck, inputFormat: inputFormat
-            )
+            let demuxer = try MediaSource.$observeProbe.withValue(observeProbe) {
+                try Demuxer(
+                    url: url, limits: limits, preferredVideoStream: preferredVideoStream,
+                    interrupt: interrupt, volumeCheck: volumeCheck, inputFormat: inputFormat
+                )
+            }
             // From now on only `stop()` interrupts its reads.
             interrupt.setDeadline(after: nil)
             let external = discovers ? ExternalSubtitles.scan(for: url).map(\.track) : []
             return (demuxer, external)
         }
+        let outcome = await withTaskCancellationHandler {
+            await PlaybackEngine.blockingResult(within: timeout + .seconds(1), work)
+        } onCancel: { interrupt.abort() }
+        try Task.checkCancellation()
         switch outcome {
         case .success(let value)?:
             return value
@@ -601,19 +611,28 @@ public actor PlaybackEngine: PlayerEngine {
         _ work: @escaping @Sendable () throws -> Value
     ) async -> Result<Value, any Error>? {
         let once = Mutex<CheckedContinuation<Result<Value, any Error>?, Never>?>(nil)
-        return await withCheckedContinuation { continuation in
-            once.withLock { $0 = continuation }
-            let thread = Thread {
-                let result = Result { try work() }
-                once.withLock { $0.take() }?.resume(returning: result)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                once.withLock { $0 = continuation }
+                if Task.isCancelled {
+                    once.withLock { $0.take() }?.resume(returning: .failure(CancellationError()))
+                    return
+                }
+                let thread = Thread {
+                    let result = Result { try work() }
+                    once.withLock { $0.take() }?.resume(returning: result)
+                }
+                thread.name = "reel.open"
+                thread.qualityOfService = .userInitiated
+                thread.start()
+                let nanos = Int(max(0, timeout / .nanoseconds(1)))
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .nanoseconds(nanos)) {
+                    once.withLock { $0.take() }?.resume(returning: nil)
+                }
             }
-            thread.name = "reel.open"
-            thread.qualityOfService = .userInitiated
-            thread.start()
-            let nanos = Int(max(0, timeout / .nanoseconds(1)))
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .nanoseconds(nanos)) {
-                once.withLock { $0.take() }?.resume(returning: nil)
-            }
+        } onCancel: {
+            // A mounted file can block inside the kernel between FFmpeg interrupt polls.
+            once.withLock { $0.take() }?.resume(returning: .failure(CancellationError()))
         }
     }
 

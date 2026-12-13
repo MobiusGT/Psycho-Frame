@@ -24,6 +24,7 @@ import Testing
         ))
 
         try await controller.open(.file(url))
+        _ = try #require(await controller.waitForPacketIndex())
         #expect(controller.currentFrameIndex == 0)
         #expect(controller.gopRingBufferStats?.frameCount == 1)
 

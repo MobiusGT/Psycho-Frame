@@ -112,8 +112,9 @@ import Testing
             ))
         }
         try await enabled.open(.file(url))
+        let enabledIndex = try #require(await enabled.waitForPacketIndex())
         await MainActor.run {
-            #expect(enabled.packetIndex?.isVariableFrameRate == true)
+            #expect(enabledIndex.isVariableFrameRate == true)
             #expect(enabled.currentFrameIndex == 0)
             #expect(enabled.snapToNearestFrame(ms: 160)?.frameIndex == 2)
         }

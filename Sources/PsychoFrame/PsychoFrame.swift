@@ -33,6 +33,9 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     /// Shorthand alias for `.zeroCopyYCbCrFrameTap`.
     public static let frameTap: PsychoFrameCapability = .zeroCopyYCbCrFrameTap
 
+    /// Request a complete rational packet index after the first frame lands.
+    public static let exactPacketIndex: PsychoFrameCapability = .packetIndex
+
     public static let audioPeakTap: PsychoFrameCapability = .exactPTSAudioPeaks
 
     /// Shorthand alias for `.inMemoryLibassHotReload`.

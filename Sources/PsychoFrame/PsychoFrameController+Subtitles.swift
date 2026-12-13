@@ -16,11 +16,11 @@ final class LiveSubtitleFrameCompositor: SubtitleFrameCompositor {
         self.isVideoHDR = isVideoHDR
     }
 
-    func composite(_ image: CGImage, at time: RationalTime) async throws -> CGImage {
+    func composite(_ image: CGImage, at time: RationalTime, packets: [Packet]) async throws -> CGImage {
         try Task.checkCancellation()
         let seconds = time.cmTime.isNumeric ? max(0, time.cmTime.seconds) : 0
         let timestampMs = Int64((seconds * 1_000.0).rounded(.down))
-        return try await engine.composite(onto: image, atMs: timestampMs, isVideoHDR: isVideoHDR)
+        return try await engine.composite(onto: image, atMs: timestampMs, isVideoHDR: isVideoHDR, packets: packets)
     }
 }
 
@@ -130,28 +130,20 @@ extension PsychoFrameController {
 
         let currentSource = activeSource ?? .file(info.url)
         let origin = MediaTime(clock.origin) ?? .zero
-        let payload: LoadedEmbeddedSubtitlePayload
-        if currentSource.isDVDTitle, track.format == .vobsub {
-            guard let demuxer = await player.videoDemuxer,
-                  let parameters = demuxer.streamParameters[trackID] else { throw TimelineError.invalidTrack }
-            payload = .dvd(demuxer.store, parameters, origin, currentSource, configuration.dvdCSSLibraryPath)
-        } else {
-            payload = try await ContainerSubtitleLoader.loadEmbeddedTrack(
-                from: currentSource,
-                streamIndex: trackID,
-                format: track.format,
-                title: track.title,
-                language: track.language,
-                videoOrigin: origin,
-                dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
-            )
-        }
+        guard let demuxer = await player.videoDemuxer,
+              let parameters = demuxer.streamParameters[trackID] else { throw TimelineError.invalidTrack }
+        let payload = EmbeddedSubtitleTrack(store: demuxer.store, parameters: parameters, format: track.format,
+            matroska: info.formatName.contains("matroska"), title: track.title, language: track.language,
+            origin: max(.zero, origin), source: currentSource, cssPath: configuration.dvdCSSLibraryPath)
         try Task.checkCancellation()
         guard engine === player, revision == subtitleSelectionRevision else { throw CancellationError() }
         let subEngine = try await ensureSubtitleEngine()
         try Task.checkCancellation()
         guard engine === player, revision == subtitleSelectionRevision else { throw CancellationError() }
         try await subEngine.setEmbeddedTrack(payload)
+        if let position = MediaTime(clock.currentTime), position > .zero {
+            try? await subEngine.backfill(at: position)
+        }
         guard engine === player, revision == subtitleSelectionRevision else { throw CancellationError() }
 
         subtitleRevision &+= 1
@@ -284,10 +276,8 @@ extension PsychoFrameController {
             }
             return
         }
-        let fonts = try await ContainerSubtitleLoader.extractEmbeddedFonts(
-            from: currentSource,
-            dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
-        )
+        guard let demuxer = await engine?.videoDemuxer else { throw EngineError.notOpen }
+        let fonts = try await ContainerSubtitleLoader.extractEmbeddedFonts(from: demuxer)
         try Task.checkCancellation()
         guard (activeSource ?? mediaInfo.map { .file($0.url) }) == currentSource, subtitleEngine === subEngine else { return }
         try await subEngine.setEmbeddedFonts(fonts)

@@ -159,6 +159,31 @@ public enum VideoPacketIndexer {
         let duration: Int64
         let isKeyframe: Bool
         let flags: Int32
+
+        init(_ packet: Packet, decodeOrder: Int) {
+            self.decodeOrder = decodeOrder
+            pts = packet.rawPTS ?? packet.rawDTS ?? 0
+            dts = packet.rawDTS ?? pts
+            duration = packet.rawDuration
+            isKeyframe = packet.isKeyframe
+            flags = packet.rawFlags
+        }
+    }
+
+    /// Short clips can already be completely resident at first presentation.
+    /// Never wait for more packets or traverse an unbounded cache during open.
+    @concurrent
+    static func cached(_ store: PacketStore, parameters: CodecParameters) async -> VideoPacketIndex? {
+        guard store.isAtEndOfFile, store.epoch == 0, var cursor = store.videoCursorAtStart() else { return nil }
+        var raw: [RawEntry] = []
+        while raw.count <= 512 {
+            switch store.next(&cursor) {
+            case .packet(let packet): raw.append(RawEntry(packet, decodeOrder: raw.count))
+            case .endOfStream: return finish(raw, timebase: parameters.timeBase, streamStart: parameters.startPTS)
+            default: return nil
+            }
+        }
+        return nil
     }
 
     /// Performs a zero-decode `libavformat` packet scan over the primary video stream.
@@ -186,19 +211,16 @@ public enum VideoPacketIndexer {
         while let packet = try reader.readPacket() {
             if decodeOrder & 0xFF == 0 { try Task.checkCancellation() }
             guard packet.streamIndex == videoIndex else { continue }
-            let pts = packet.rawPTS ?? packet.rawDTS ?? 0
-            let dts = packet.rawDTS ?? packet.rawPTS ?? pts
-            raw.append(RawEntry(
-                decodeOrder: decodeOrder,
-                pts: pts,
-                dts: dts,
-                duration: packet.rawDuration,
-                isKeyframe: packet.isKeyframe,
-                flags: packet.rawFlags
-            ))
+            raw.append(RawEntry(packet, decodeOrder: decodeOrder))
             decodeOrder += 1
         }
         try Task.checkCancellation()
+        let streamStart = stream.start_time == reel_av_nopts() ? nil : stream.start_time
+        return finish(raw, timebase: timebase, streamStart: streamStart)
+    }
+
+    private static func finish(_ packets: [RawEntry], timebase: Rational, streamStart: Int64?) -> VideoPacketIndex {
+        var raw = packets
         raw.sort { lhs, rhs in
             if lhs.pts != rhs.pts { return lhs.pts < rhs.pts }
             if lhs.dts != rhs.dts { return lhs.dts < rhs.dts }
@@ -229,7 +251,6 @@ public enum VideoPacketIndexer {
                 flags: item.flags
             ))
         }
-        let streamStart = stream.start_time == reel_av_nopts() ? nil : stream.start_time
         let startTimePTS = streamStart ?? entries.first?.pts ?? 0
         let isVFR = detectVFR(entries)
         return VideoPacketIndex(

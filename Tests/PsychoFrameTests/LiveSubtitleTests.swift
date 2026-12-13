@@ -972,7 +972,7 @@ import Testing
 
     // MARK: - Test Helpers
 
-    private static func simpleASS(
+    static func simpleASS(
         text: String,
         fontName: String = "Helvetica Neue",
         fontSize: Int = 36,
@@ -1148,7 +1148,7 @@ import Testing
 
     /// Writes a compact HDMV PGS `.sup` stream displaying one bright box from 0.25 s to 1.5 s.
     @concurrent
-    private nonisolated static func writeSyntheticPGS(to url: URL, canvasWidth: Int, canvasHeight: Int, box: PixelRect) async throws {
+    nonisolated static func writeSyntheticPGS(to url: URL, canvasWidth: Int, canvasHeight: Int, box: PixelRect) async throws {
         func be16(_ v: Int) -> [UInt8] { [UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
         func be24(_ v: Int) -> [UInt8] { [UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
         func be32(_ v: Int) -> [UInt8] {

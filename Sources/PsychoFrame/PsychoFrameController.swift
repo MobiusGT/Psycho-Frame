@@ -83,7 +83,10 @@ public final class PsychoFrameController {
     @ObservationIgnored var observation: PlaybackTelemetry?
     @ObservationIgnored private var handler: PlaybackTelemetry.Handler?
     @ObservationIgnored private var events: Task<Void, Never>?
-    @ObservationIgnored var opening: Task<OpenPayload, Error>?
+    @ObservationIgnored var opening: Task<MediaInfo, Error>?
+    @ObservationIgnored private var dvdStaging: DVDStaging?
+    @ObservationIgnored var indexing: Task<Void, Never>?
+    @ObservationIgnored private var networkIndex = false
     @ObservationIgnored weak var displayLayer: AVSampleBufferDisplayLayer?
     @ObservationIgnored weak var viewportHost: ViewportHostView?
     @ObservationIgnored weak var sessionDisplayLayer: AVSampleBufferDisplayLayer?
@@ -127,11 +130,6 @@ public final class PsychoFrameController {
     public internal(set) var externalAudioSource: ExternalAudioSource?
     public internal(set) var audioPeaks: AudioWaveformPeaks?
 
-    struct OpenPayload: Sendable {
-        let info: MediaInfo
-        let packetIndex: VideoPacketIndex?
-    }
-
     public init(configuration: PsychoFrameConfiguration = .default) {
         self.configuration = configuration
         self.viewportDisplayPolicy = configuration.viewportDisplayPolicy
@@ -140,6 +138,7 @@ public final class PsychoFrameController {
 
     isolated deinit {
         cancelActiveRange()
+        indexing?.cancel()
         syncTask?.cancel()
         peakTask?.cancel()
         burstPlayer?.stop()
@@ -155,9 +154,10 @@ public final class PsychoFrameController {
         if let engine {
             let pending = opening
             pending?.cancel()
-            Task {
+            Task { [dvdStaging] in
                 _ = await pending?.result
                 await engine.close()
+                dvdStaging?.release()
             }
         }
     }
@@ -229,7 +229,12 @@ public final class PsychoFrameController {
         try await open(source, catalog: nil)
     }
 
-    private func open(_ source: MediaSource, catalog: DVDCatalog?) async throws -> MediaInfo {
+    @discardableResult
+    public func load(_ selection: ResolvedMediaSelection) async throws -> MediaInfo {
+        try await open(selection.source, catalog: selection.catalog, staging: selection.staging)
+    }
+
+    private func open(_ source: MediaSource, catalog: DVDCatalog?, staging: DVDStaging? = nil) async throws -> MediaInfo {
         if source.isDVDTitle {
             guard PsychoFrame.buildFlavor == .gpl else {
                 throw PsychoFrameError.dvdUnsupportedInBuildFlavor
@@ -238,6 +243,11 @@ public final class PsychoFrameController {
         }
         _ = try source.url
         try Task.checkCancellation()
+        try staging?.acquire()
+        let previousStaging = dvdStaging
+        dvdStaging = staging
+        networkIndex = false
+        cancelIndexing()
         resetTimeline()
         resetSubtitlesBeforeOpen()
         let previous = engine
@@ -273,16 +283,16 @@ public final class PsychoFrameController {
         videoContentRect = .zero
         playbackState = .opening
 
-        let wantsPacketIndex = configuration.isEnabled(.packetIndex)
         // Supply the engine's single windowless target ourselves so a late viewport
         // can adopt the very same renderer, including queued and paused samples.
         let targetLayer = displayLayer ?? AVSampleBufferDisplayLayer()
         sessionDisplayLayer = targetLayer
         let initialVolume = Double(volume) * 100.0
         let initialMuted = effectiveEngineMuted
-        let task = Task { [rate, configuration, initialVolume, initialMuted, subtitleEngine] () throws -> OpenPayload in
+        let task = Task { [rate, configuration, initialVolume, initialMuted, subtitleEngine] () throws -> MediaInfo in
             _ = await pending?.result
             await previous?.close()
+            previousStaging?.release()
             // Release the previous track and any DVD packet store even if the new open fails.
             try await subtitleEngine?.setEmbeddedTrack(nil)
             try Task.checkCancellation()
@@ -293,26 +303,16 @@ public final class PsychoFrameController {
             await player.setVolume(initialVolume)
             await player.setMuted(initialMuted)
             await player.setRate(rate)
-            async let indexedTask: VideoPacketIndex? = {
-                guard wantsPacketIndex else { return nil }
-                do {
-                    return try await PsychoFrameTools.indexVideoPackets(source)
-                } catch EngineError.noPlayableStream {
-                    return nil
-                }
-            }()
             let info = try await player.open(target.url, inputFormat: target.inputFormat)
-            let indexed = try await indexedTask
             try Task.checkCancellation()
             if info.videoStreamIndex != nil, await player.lastLandedFrame() == nil {
                 throw EngineError.decoderFailed("No video frame landed during open")
             }
-            return OpenPayload(info: info, packetIndex: info.videoStreamIndex != nil ? indexed : nil)
+            return info
         }
         opening = task
         do {
-            let payload = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-            let info = payload.info
+            let info = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             let start = await player.videoStartPTS
             let selections = await player.trackState
             let state = await player.playbackState
@@ -327,7 +327,7 @@ public final class PsychoFrameController {
             opening = nil
             activeSource = source
             let base = info.videoStream?.timeBase ?? Rational(1, 1_000)
-            let resolvedStartPTS = start ?? payload.packetIndex?.startTimePTS ?? 0
+            let resolvedStartPTS = start ?? 0
             streamTimebase = base
             streamStartPTS = resolvedStartPTS
             if let videoFormat, let videoParams {
@@ -347,7 +347,6 @@ public final class PsychoFrameController {
             clock.bind(player, origin: origin)
             mediaInfo = info
             applyEngineTrackState(selections)
-            packetIndex = payload.packetIndex
             sourceFieldOrder = fieldOrder
             sourcePixelCrop = PixelCrop(
                 top: cropInsets.top,
@@ -382,9 +381,21 @@ public final class PsychoFrameController {
             try Task.checkCancellation()
             await syncFollowers(force: true)
             guard engine === player else { throw CancellationError() }
+            if configuration.isEnabled(.packetIndex), let demuxer = await player.videoDemuxer,
+               let parameters = demuxer.videoParameters {
+                let cached = await VideoPacketIndexer.cached(demuxer.store, parameters: parameters)
+                guard engine === player else { throw CancellationError() }
+                networkIndex = demuxer.mountedShare
+                packetIndex = cached
+                if cached == nil { startIndexing() }
+            }
+            try Task.checkCancellation()
+            guard engine === player else { throw CancellationError() }
             return info
         } catch {
             if engine === player {
+                cancelIndexing()
+                dvdStaging = nil
                 resetTimeline()
                 _ = resetSubtitlesSynchronously()
                 opening = nil
@@ -414,8 +425,39 @@ public final class PsychoFrameController {
                 tracks = nil
                 playbackState = error is CancellationError ? .idle : .failed
                 await player.close()
+                staging?.release()
             }
             throw error
+        }
+    }
+
+    func cancelIndexing() {
+        indexing?.cancel()
+        indexing = nil
+    }
+
+    /// A large index becomes available independently of playback. Callers that
+    /// require every packet can explicitly await it, including after a seek.
+    public func waitForPacketIndex() async -> VideoPacketIndex? {
+        let player = engine
+        startIndexing(explicit: true)
+        await indexing?.value
+        return player === engine ? packetIndex : nil
+    }
+
+    func startIndexing(afterSeek: Bool = false, explicit: Bool = false) {
+        guard configuration.isEnabled(.packetIndex), let source = activeSource,
+              let player = engine, mediaInfo?.videoStreamIndex != nil,
+              packetIndex == nil, indexing == nil,
+              explicit || !networkIndex || playbackState != .playing else { return }
+        let deferScan = !explicit && (afterSeek || networkIndex)
+        indexing = Task(priority: .background) { [weak self, weak player] in
+            if deferScan { try? await Task.sleep(for: .seconds(1)) }
+            guard !Task.isCancelled else { return }
+            let result = try? await PsychoFrameTools.indexVideoPackets(source)
+            guard !Task.isCancelled, let self, let player, self.engine === player else { return }
+            self.packetIndex = result
+            self.indexing = nil
         }
     }
 
@@ -423,6 +465,7 @@ public final class PsychoFrameController {
         cancelCoalescedSeek()
         guard let engine, opening == nil else { return }
         burstPlayer?.stop()
+        if networkIndex { cancelIndexing() }
         // Evict all GOP ring-buffer frames on Pause -> Play so normal playback carries zero extra footprint.
         ringBuffer?.evictAll()
         activeFrameRawPTS = nil
@@ -446,6 +489,7 @@ public final class PsychoFrameController {
         await updateState(from: engine)
         guard self.engine === engine else { return }
         stopSubtitlePlaybackLoop()
+        if networkIndex { startIndexing() }
         await syncFollowers(force: true)
         if let shown = await engine.currentShownFrame(), self.engine === engine {
             activeFrameRawPTS = rawPTS(for: shown)
@@ -469,6 +513,7 @@ public final class PsychoFrameController {
         defer {
             if self.seekRevision == myRevision {
                 self.pendingSeekTargetSeconds = nil
+                startIndexing(afterSeek: true)
             }
         }
         burstPlayer?.stop()
@@ -498,7 +543,9 @@ public final class PsychoFrameController {
             ringBuffer?.evictAll()
             activeFrameRawPTS = nil
         }
-        if subtitleEngine != nil {
+        if let subtitleEngine {
+            try? await subtitleEngine.backfill(at: .milliseconds(activeSubtitleTimestampMs()))
+            guard self.engine === engine, seekRevision == myRevision else { throw CancellationError() }
             await refreshActiveSubtitles()
             updateSubtitlePlaybackLoop()
         }
@@ -574,6 +621,9 @@ public final class PsychoFrameController {
     }
 
     public func close() async {
+        cancelIndexing()
+        let staging = dvdStaging
+        dvdStaging = nil
         resetTimeline()
         let subEngineToReset = resetSubtitlesSynchronously()
         let subRevision = subtitleRevision
@@ -616,6 +666,7 @@ public final class PsychoFrameController {
         }
         _ = await pending?.result
         await player?.close()
+        staging?.release()
         for link in linked { await link.controller?.pause() }
     }
 

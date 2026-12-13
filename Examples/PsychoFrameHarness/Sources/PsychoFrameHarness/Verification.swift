@@ -58,7 +58,7 @@ final class Verification {
 
     func run(media: URL? = nil) async -> Report {
         let player = PsychoFrameController(configuration: .harness(
-            decoder: media == nil ? .forceSoftwareRaw : .automatic, burst: media == nil, peaks: media == nil
+            decoder: media == nil ? .forceSoftwareRaw : .automatic, burst: media == nil, peaks: media == nil, indexPackets: media == nil
         ))
         do {
             if let media {
@@ -98,30 +98,40 @@ final class Verification {
 
     private func inspect(_ url: URL, _ player: PsychoFrameController) async throws {
         stage = "Local media"
-        let (source, catalog) = try await Session.resolve(url)
-        if let catalog {
+        let selection = try await DVDFolderResolver.resolve([url])
+        if let catalog = selection.catalog {
             stage = "DVD catalog"
             let title = try require(catalog.mainTitle, "No playable title")
             try verify(!catalog.titles.isEmpty, "\(catalog.titles.count) titles, testing #\(title.id)")
         }
-        stage = "Probe"
-        let probe = try await PsychoFrameTools.probe(source)
-        try verify(probe.codedSize != nil, "\(probe.formatName) / \(probe.codecName), \(probe.audioTracks.count) audio")
-        stage = "Open and index"
-        try await player.load(source)
-        let index = try require(player.packetIndex, "Missing packet index")
-        try verify(!index.isEmpty, "\(index.count) packets, \(index.keyframeIndices.count) keyframes")
+        stage = "Open and inspect headers"
+        let probe = try await player.load(selection)
+        let video = try require(probe.videoStream, "Missing picture")
+        try verify(video.video != nil, "\(probe.formatName) / \(video.codec), \(probe.audioTracks.count) audio")
         stage = "Decode"
         let first = try require(await player.currentFrameSnapshot(), "No decoded frame")
         try verify(first.width > 0 && first.height > 0, "\(first.width)×\(first.height) \(first.decoderKind)")
+        let target: CMTime
+        let index: VideoPacketIndex?
+        if player.configuration.isEnabled(.packetIndex) {
+            stage = "Synthetic packet index"
+            let exact = try require(await player.waitForPacketIndex(), "Missing packet index")
+            try verify(!exact.isEmpty, "\(exact.count) packets, \(exact.keyframeIndices.count) keyframes")
+            index = exact
+            target = exact.rationalTime(for: exact.entries[min(exact.count / 3, 25)]).cmTime
+        } else {
+            stage = "Container keyframes"
+            try verify(player.packetIndex == nil, "\(probe.keyframeCount) initial keyframes")
+            index = nil
+            target = CMTime(seconds: min(1, (player.durationSeconds ?? 0) / 3), preferredTimescale: 1_000_000)
+        }
         stage = "Seek"
-        let target = index.entries[min(index.count / 3, 25)]
-        try await player.seek(index.rationalTime(for: target).cmTime)
+        try await player.seek(target)
         let landed = try require(await player.currentFrameSnapshot(), "Missing seek result")
-        try verify(landed.pts.cmTime.isNumeric && (target.frameIndex == 0 || landed.pts.rawPTS != first.pts.rawPTS), "PTS \(landed.pts.rawPTS)")
+        try verify(landed.pts.cmTime.isNumeric && (target == .zero || landed.pts.rawPTS != first.pts.rawPTS), "PTS \(landed.pts.rawPTS)")
         stage = "Step"
         let next = try require(try await player.stepFrame(by: 1), "No stepped frame")
-        try verify(index.count == 1 || next.pts.rawPTS > landed.pts.rawPTS, "PTS \(next.pts.rawPTS)")
+        try verify(index?.count == 1 || next.pts.rawPTS > landed.pts.rawPTS, "PTS \(next.pts.rawPTS)")
         stage = "Color and pipeline"
         let pipeline = try require(player.activePipelineInfo, "Missing pipeline")
         let color = next.effectiveColorMetadata
@@ -196,7 +206,7 @@ final class Verification {
         try verify(stepped?.pts == strip[3].pts && back?.pts == frame.pts && elapsed < .milliseconds(5),
                    String(format: "%.3f ms forward, reverse PTS %@", Double(elapsed.components.attoseconds) / 1e15,
                           String(back?.pts.rawPTS ?? -1)))
-        let interactive = Session.interactiveConfiguration(dvd: true)
+        let interactive = Session.interactiveConfiguration()
         let interactiveAudio = interactive.audioOutputEnabled
         stage = "Interactive DVD and subtitle policies"
         try verify(!interactive.isEnabled(.packetIndex) && interactive.embeddedSubtitlePolicy == .respectDefaultFlags

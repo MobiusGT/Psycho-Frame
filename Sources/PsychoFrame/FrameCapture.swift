@@ -7,7 +7,7 @@ import ReelCore
 import ReelEngine
 
 package protocol SubtitleFrameCompositor: Sendable {
-    func composite(_ image: CGImage, at time: RationalTime) async throws -> CGImage
+    func composite(_ image: CGImage, at time: RationalTime, packets: [Packet]) async throws -> CGImage
 }
 
 extension PsychoFrameController {
@@ -21,11 +21,24 @@ extension PsychoFrameController {
         if includeSubtitles { syncSubtitleCompositor() }
         let compositor = includeSubtitles ? subtitleCompositor : nil
         let source = activeSource ?? .file(mediaInfo.url)
-        let image = try await PsychoFrameTools.captureFrame(
-            from: source, at: time, displayPolicy: viewportDisplayPolicy, colorOverride: colorOverride,
-            dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
-        )
-        return try await compositor?.composite(image, at: time) ?? image
+        guard time.cmTime.isNumeric, time.cmTime >= .zero, let position = MediaTime(time.cmTime) else {
+            throw TimelineError.invalidArgument
+        }
+        let stream = includeSubtitles && embeddedSubtitlesVisible ? selectedSubtitleTrackID : nil
+        let origin = max(.zero, MediaTime(clock.origin) ?? .zero)
+        let player = engine
+        let revision = subtitleSelectionRevision
+        let (image, packets) = try await PsychoFrameTools.withReader(source, dvdCSSLibraryPath: configuration.dvdCSSLibraryPath) {
+            [viewportDisplayPolicy, colorOverride] reader -> (CGImage, [Packet]) in
+            let decoder = try OfflineVideoReader(reader, keyframesOnly: false)
+            let image = try decoder.image(at: time.cmTime, policy: viewportDisplayPolicy, override: colorOverride).image
+            let packets = try stream.map {
+                try EmbeddedSubtitleTrack.window(in: reader, stream: $0, at: position + origin, origin: origin)
+            } ?? []
+            return (image, packets)
+        }
+        guard engine === player, stream == nil || revision == subtitleSelectionRevision else { throw CancellationError() }
+        return try await compositor?.composite(image, at: time, packets: packets) ?? image
     }
 }
 

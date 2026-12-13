@@ -163,3 +163,36 @@ package final class FrameDetails: Sendable {
         bitDepth = av_pix_fmt_desc_get(AVPixelFormat(rawValue: value.format)).map { Int($0.pointee.comp.0.depth) } ?? 0
     }
 }
+
+/// FFmpeg's file protocol uses a 32 KiB buffer even on mounted shares, and
+/// "blocksize" only sets an upper bound. Keep the native protocol (including
+/// interrupts and seeks) and coalesce small demux reads through a larger AVIO.
+/// The owning MediaSource closes the format before releasing this custom pb.
+final class BufferedFileInput {
+    private var file: UnsafeMutablePointer<AVIOContext>?
+    private(set) var buffer: UnsafeMutablePointer<AVIOContext>?
+
+    init?(path: String, interrupt: AVIOInterruptCB) {
+        var callback = interrupt
+        guard avio_open2(&file, path, AVIO_FLAG_READ, &callback, nil) >= 0, let file else { return nil }
+        let capacity = 256 * 1_024
+        guard let memory = av_malloc(capacity) else { return nil }
+        buffer = avio_alloc_context(memory.assumingMemoryBound(to: UInt8.self), Int32(capacity), 0, file, {
+            opaque, bytes, count in
+            avio_read(opaque?.assumingMemoryBound(to: AVIOContext.self), bytes, count)
+        }, nil, { opaque, offset, whence in
+            let file = opaque?.assumingMemoryBound(to: AVIOContext.self)
+            return whence == AVSEEK_SIZE ? avio_size(file) : avio_seek(file, offset, whence)
+        })
+        if buffer == nil {
+            av_free(memory)
+            return nil
+        }
+    }
+
+    deinit {
+        av_free(buffer?.pointee.buffer)
+        avio_context_free(&buffer)
+        avio_closep(&file)
+    }
+}

@@ -166,7 +166,14 @@ import Testing
 
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try await fixtures.timeline("audible_default.mkv")
+        // The feeder can prime the first second before the observer is attached.
+        // Keep the test tone present in the subsequent playback buffers too.
+        let url = try await fixtures.make("audible_default.mkv", [
+            "-f", "lavfi", "-i", "testsrc2=size=128x80:rate=25:duration=3",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=3",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "ffv1", "-c:a", "pcm_s16le"
+        ])
         let player = PsychoFrameController(configuration: .init(audioOutputEnabled: true))
         try await player.load(.file(url))
 
@@ -200,7 +207,14 @@ import Testing
     @Test func volumeMuteRateAndPostSeekAudioResumption() async throws {
         let fixtures = try Fixtures()
         defer { withExtendedLifetime(fixtures) {} }
-        let url = try await fixtures.timeline("audio_resume.mkv")
+        // Keep enough media past the 1 s audio read-ahead so 1.5x playback
+        // and pause/resume never hit EOF under parallel test load.
+        let url = try await fixtures.make("audio_resume.mkv", [
+            "-f", "lavfi", "-i", "testsrc2=size=128x80:rate=25:duration=5",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=5",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=5",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "ffv1", "-c:a", "pcm_s16le"
+        ])
         let player = PsychoFrameController(configuration: .init(
             audioOutputEnabled: true,
             slowMotionAudioPolicy: .muteBelow(0.6)

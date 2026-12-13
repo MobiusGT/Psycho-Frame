@@ -86,6 +86,7 @@ func waitForTimeline(_ predicate: () async -> Bool) async throws {
         try await player.seek(CMTime(value: 12, timescale: 25))
         let original = player.engine
         let probe = try await player.swapSource(to: .file(second))
+        _ = try #require(await player.waitForPacketIndex())
         #expect(await original?.playbackState == .idle)
         #expect(probe.codecName == "ffv1")
         #expect(player.playbackState == .paused)
@@ -167,6 +168,7 @@ func waitForTimeline(_ predicate: () async -> Bool) async throws {
             audioOutputEnabled: true
         ))
         try await player.load(.file(url))
+        _ = try #require(await player.waitForPacketIndex())
 
         // Duration and relative jumps (25fps, keyframes every 5 frames = 0.2s).
         let duration = try #require(player.durationSeconds)

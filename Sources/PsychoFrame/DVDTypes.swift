@@ -219,3 +219,20 @@ public struct DVDCatalog: Sendable, Hashable {
         self.titles = titles
     }
 }
+
+/// A resolved drop or Open panel selection. Pass the whole value to `load(_:)`
+/// to keep a standalone title set available until the last player closes.
+public struct ResolvedMediaSelection: Sendable {
+    public let source: MediaSource
+    public let catalog: DVDCatalog?
+    public let preferredTitleSetNumber: Int?
+    let staging: DVDStaging?
+
+    public func selectingTitle(_ index: Int) throws -> Self {
+        guard let catalog, catalog.titles.contains(where: { $0.id == index && !$0.isStub }) else {
+            throw PsychoFrameError.dvdTitleOutOfRange(requested: index, available: catalog?.titles.count ?? 0)
+        }
+        return Self(source: .dvdTitle(folderURL: catalog.rootURL, titleIndex: index), catalog: catalog,
+                    preferredTitleSetNumber: preferredTitleSetNumber, staging: staging)
+    }
+}

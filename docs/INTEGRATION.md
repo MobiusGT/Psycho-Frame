@@ -91,7 +91,7 @@ private struct Scrubber: View {
 }
 ```
 
-Use fast previews during a drag and commit an exact seek on release. Keyframe jumps fall back to the container index without `.packetIndex`.
+Use fast previews during a drag and commit an exact seek on release. Keyframe jumps use the container index while the optional `.packetIndex` (also spelled `.exactPacketIndex`) builds in the background. Use `await controller.waitForPacketIndex()` only for work that needs every frame. Seeking cancels a pending scan. On mounted shares the controller defers automatic indexing during playback.
 
 ## Opt-in capabilities
 
@@ -238,6 +238,15 @@ func bindNV12(_ frame: TappedVideoFrame, cache: CVMetalTextureCache,
 ```
 
 ### VIDEO_TS, DVD images and comparison
+
+For Open panels and drops, pass all selected URLs together. Enable `.videoTSCatalog` for DVD playback. A single IFO or BUP discovers its sibling VOB parts. A lone unpaired VOB remains a regular file.
+
+```swift
+let selection = try await DVDFolderResolver.resolve(urls)
+try await controller.load(selection)
+```
+
+With `VIDEO_TS.IFO`, the resolver prefers the longest playable title in the selected `preferredTitleSetNumber` and keeps the whole disc in `selection.catalog`. Use `try await controller.load(selection.selectingTitle(index))` to switch titles. Without a disc manager, one standalone set is mapped to set 1 using temporary symlinks. Pass the whole selection to `load` so the last controller's `close()` or `teardown()` removes the staging directory. Resolve the original URLs again to reopen it.
 
 Use the catalog's one-based title number. Pass a disc root, `VIDEO_TS/`, a flat IFO/VOB folder or a DVD-Video UDF `.iso` file as `folder`. The image opens directly without mounting. Here `cssURL` is an optional library URL, and `output` is a new MKV file. Run export on the user's export action.
 

@@ -8,7 +8,7 @@ import ReelEngine
 import Synchronization
 import Testing
 
-@Suite struct DVDVideoTests {
+@Suite(.serialized) struct DVDVideoTests {
     // MARK: - 1. Folder Resolution & libdvdread Title Cataloging
 
     @Test func catalogResolvesAllThreeFolderLayoutsAndAnimeMetadata() async throws {
@@ -178,8 +178,8 @@ import Testing
         #expect(controller.activePipelineInfo?.decoderName == "mpeg2video")
         #expect(controller.activePipelineInfo?.isHardwareAccelerated == false)
         #expect(controller.isSourceInterlaced)
-        #expect(controller.packetIndex != nil)
-        #expect((controller.packetIndex?.count ?? 0) >= 70)
+        let packetIndex = try #require(await controller.waitForPacketIndex())
+        #expect(packetIndex.count >= 70)
 
         // Frame tap & GOP stepping: verify native YCbCr, ColorMetadata, interlaced flag, and RFF repeatPict.
         let firstSnap = try #require(await controller.currentFrameSnapshot())
@@ -492,5 +492,87 @@ import Testing
         }
         guard count > 0 else { return nil }
         return (sumR / Double(count), sumG / Double(count), sumB / Double(count))
+    }
+}
+
+extension DVDVideoTests {
+    @Test @MainActor func pairedSelectionKeepsTheWholeDiscAndTargetsSecondSet() async throws {
+        let dvd = try await SyntheticDVDFixture()
+        defer { withExtendedLifetime(dvd) {} }
+        let urls = ["VTS_02_0.BUP", "VTS_02_1.VOB", "VTS_02_0.IFO"].map { dvd.videoTSURL.appending(path: $0) }
+        for selection in [urls, [urls[0]], [urls[2]]] {
+            let result = try await DVDFolderResolver.resolve(selection)
+            #expect(result.preferredTitleSetNumber == 2)
+            #expect(result.catalog?.titles.count == 4)
+            #expect(result.source == .dvdTitle(folderURL: dvd.discRootURL, titleIndex: 3))
+            #expect(result.staging == nil)
+        }
+    }
+
+    @Test @MainActor func standaloneSetUsesSymlinksAndPreservesPaletteUntilTeardown() async throws {
+        let dvd = try await SyntheticDVDFixture()
+        defer { withExtendedLifetime(dvd) {} }
+        let manager = FileManager.default
+        let folder = dvd.videoTSURL
+        try manager.removeItem(at: folder.appending(path: "VIDEO_TS.IFO"))
+        let urls = ["VTS_01_0.BUP", "VTS_01_0.IFO", "VTS_01_1.VOB"].map { folder.appending(path: $0) }
+        let result = try await DVDFolderResolver.resolve(urls)
+        let catalog = try #require(result.catalog)
+        #expect(catalog.titles.count == 2)
+        #expect(catalog.titles.first?.chapters.count == 2)
+        let root = catalog.rootURL
+        for suffix in ["0.IFO", "0.BUP", "1.VOB", "2.VOB"] {
+            let name = "VTS_01_" + suffix
+            let link = catalog.videoTSURL.appending(path: name)
+            let destination = try manager.destinationOfSymbolicLink(atPath: link.path)
+            #expect(
+                URL(filePath: destination).standardizedFileURL.resolvingSymlinksInPath()
+                    == folder.appending(path: name).standardizedFileURL.resolvingSymlinksInPath()
+            )
+        }
+        let settings = PsychoFrameConfiguration(enabledCapabilities: [.videoTSCatalog, .frameTap],
+                                                decoderPolicy: .forceSoftwareRaw, audioOutputEnabled: false)
+        let controller = PsychoFrameController(configuration: settings)
+        let info = try await controller.load(result)
+        #expect(info.formatName == "dvdvideo")
+        let track = try #require(info.subtitleTracks.first)
+        try await controller.selectSubtitleTrack(track.streamIndex)
+        try await controller.seek(CMTime(value: 350, timescale: 1_000))
+        let bitmap = try #require(await controller.currentSubtitleBitmap())
+        let rgb = try #require(Self.averageOpaqueRGB(in: bitmap.image))
+        #expect(rgb.red > 180 && rgb.green < 60 && rgb.blue < 60)
+        await controller.play()
+        try await waitForTimeline { controller.clock.currentTime.seconds > 0.45 }
+        await controller.pause()
+        let replacement = PsychoFrameController(configuration: settings)
+        try await replacement.load(result.selectingTitle(1))
+        await controller.close()
+        #expect(manager.fileExists(atPath: root.path))
+        await replacement.teardown()
+        #expect(!manager.fileExists(atPath: root.path))
+        #expect(manager.fileExists(atPath: urls[2].path))
+
+        let backup = try await DVDFolderResolver.resolve([folder.appending(path: "VTS_02_0.BUP")])
+        let mapped = try #require(backup.catalog)
+        #expect(mapped.titles.first?.videoStandard == .pal)
+        #expect(mapped.titles.first?.titleSetNumber == 1)
+        try await controller.load(backup)
+        await controller.close()
+        #expect(!manager.fileExists(atPath: mapped.rootURL.path))
+    }
+
+    @Test @MainActor func unpairedVOBOpensAsProgramStream() async throws {
+        let files = try Fixtures()
+        defer { withExtendedLifetime(files) {} }
+        let url = try await files.make("VTS_01_1.VOB", [
+            "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=1", "-c:v", "mpeg2video", "-f", "vob"
+        ])
+        let result = try await DVDFolderResolver.resolve([url])
+        #expect(result.source == .file(url))
+        #expect(result.catalog == nil)
+        let controller = PsychoFrameController(configuration: .init(audioOutputEnabled: false))
+        let info = try await controller.load(result)
+        #expect(info.formatName == "mpeg")
+        await controller.teardown()
     }
 }

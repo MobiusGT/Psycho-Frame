@@ -61,12 +61,17 @@ package struct InputFormatOptions: Sendable, Hashable {
 /// Synchronous access to one opened file: `AVFormatContext`, stream selection, packet reads and
 /// seeks. Not thread-safe: one owner at a time (the opener, then the demuxer thread).
 public final class MediaSource {
+    /// Per-job I/O instrumentation. The count excludes container headers and attachments.
+    @TaskLocal package static var observeProbe: (@Sendable (URL, Int64) -> Void)?
+
     /// `probesize` 5 MB and `analyzeduration` 2 s (design section 7.2).
     public static let probeSize = 5_000_000
     public static let analyzeDurationMicroseconds = 2_000_000
 
     public let url: URL
     private var context: UnsafeMutablePointer<AVFormatContext>?
+    private var bufferedInput: BufferedFileInput?
+    fileprivate let mountedShare: Bool
     public let videoStreamIndex: Int?
     public let audioStreamIndex: Int?
     private(set) public var bytesRead: Int64 = 0
@@ -99,8 +104,10 @@ public final class MediaSource {
     ) throws {
         self.url = url
         self.interrupt = interrupt
+        mountedShare = inputFormat == nil && (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == false
         var context = try MediaSource.openContext(
-            url: url, limited: true, interrupt: interrupt, trackLog: trackLog, inputFormat: inputFormat
+            url: url, limited: true, interrupt: interrupt, trackLog: trackLog, inputFormat: inputFormat,
+            mountedShare: mountedShare, bufferedInput: &bufferedInput
         )
         // DVDs can declare unused audio streams in the IFO. Reopening cannot fill them.
         if inputFormat?.formatName != "dvdvideo", !MediaSource.hasParameters(context) {
@@ -109,7 +116,8 @@ public final class MediaSource {
             if trackLog { reopenErrors = FFmpegLogTap.untrack(Int(bitPattern: context)) }
             avformat_close_input(&limitedContext)
             context = try MediaSource.openContext(
-                url: url, limited: false, interrupt: interrupt, trackLog: trackLog, inputFormat: inputFormat
+                url: url, limited: false, interrupt: interrupt, trackLog: trackLog, inputFormat: inputFormat,
+                mountedShare: mountedShare, bufferedInput: &bufferedInput
             )
         }
         self.context = context
@@ -141,7 +149,8 @@ public final class MediaSource {
         limited: Bool,
         interrupt: ReadInterrupt?,
         trackLog: Bool,
-        inputFormat: InputFormatOptions? = nil
+        inputFormat: InputFormatOptions? = nil,
+        mountedShare: Bool, bufferedInput: inout BufferedFileInput?
     ) throws -> UnsafeMutablePointer<AVFormatContext> {
         var options: OpaquePointer?
         defer { av_dict_free(&options) }
@@ -171,6 +180,10 @@ public final class MediaSource {
         // avformat_open_input frees a caller-allocated context when it fails.
         var context: UnsafeMutablePointer<AVFormatContext>? = allocated
         let path = url.path(percentEncoded: false)
+        if mountedShare {
+            bufferedInput = BufferedFileInput(path: path, interrupt: allocated.pointee.interrupt_callback)
+            allocated.pointee.pb = bufferedInput?.buffer
+        }
         let status = avformat_open_input(&context, path, forcedFormat, &options)
         guard status >= 0, let context else {
             if trackLog { FFmpegLogTap.untrack(key) }
@@ -179,7 +192,9 @@ public final class MediaSource {
                 interrupt: interrupt, format: inputFormat?.formatName, forcedFormat: inputFormat != nil
             )
         }
-        let infoStatus = avformat_find_stream_info(context, nil)
+        let headerBytes = context.pointee.pb?.pointee.bytes_read ?? 0
+        let infoStatus = findStreamInfo(context, limited: limited)
+        observeProbe?(url, (context.pointee.pb?.pointee.bytes_read ?? 0) - headerBytes)
         if infoStatus < 0 {
             if trackLog { FFmpegLogTap.untrack(key) }
             let format = MediaSource.formatName(context)
@@ -196,6 +211,34 @@ public final class MediaSource {
             _ = avformat_seek_file(context, -1, Int64.min, start, Int64.max, 0)
         }
         return context
+    }
+
+    private static func findStreamInfo(_ context: UnsafeMutablePointer<AVFormatContext>, limited: Bool) -> Int32 {
+        guard limited, formatName(context)?.contains("matroska") == true else {
+            return avformat_find_stream_info(context, nil)
+        }
+        // has_codec_parameters checks even discarded streams. Unknown attachments
+        // are opaque data, and PGS supplies its own canvas on the first display set.
+        // Restore header declarations before exposing or copying any parameters.
+        let all = streams(context).compactMap { $0.pointee.codecpar }
+        let opaque = all.filter { $0.pointee.codec_type == AVMEDIA_TYPE_ATTACHMENT && $0.pointee.codec_id == AV_CODEC_ID_NONE }
+        let pgs = all.filter { $0.pointee.codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE && $0.pointee.width == 0 }
+        guard !opaque.isEmpty || !pgs.isEmpty else { return avformat_find_stream_info(context, nil) }
+        context.pointee.probesize = 256 << 10
+        context.pointee.max_analyze_duration = 250_000
+        for par in opaque { par.pointee.codec_type = AVMEDIA_TYPE_DATA }
+        let canvas = all.first { $0.pointee.codec_type == AVMEDIA_TYPE_VIDEO }?.pointee
+        for par in pgs {
+            par.pointee.width = canvas?.width ?? 0
+            par.pointee.height = canvas?.height ?? 0
+        }
+        let result = avformat_find_stream_info(context, nil)
+        for par in opaque { par.pointee.codec_type = AVMEDIA_TYPE_ATTACHMENT }
+        for par in pgs {
+            par.pointee.width = 0
+            par.pointee.height = 0
+        }
+        return result
     }
 
     // MARK: Open failures (design section 7.10)
@@ -666,6 +709,18 @@ public final class Demuxer: Sendable {
     /// around the playhead without I/O (design section 9.7).
     public let activeStreams: Set<Int>
     public let store: PacketStore
+    package let mountedShare: Bool
+
+    /// Borrow the existing headers under the demux lock. Only owned values may escape.
+    package func withAttachmentHeaders<T: Sendable>(_ body: ([UnsafePointer<AVStream>]) throws -> T) rethrows -> T {
+        try source.withLock { reader in
+            try body((0..<reader.streamCount).compactMap { index in
+                guard let stream = reader.stream(index),
+                      stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_ATTACHMENT else { return nil }
+                return UnsafePointer(stream)
+            })
+        }
+    }
 
     private let source: Mutex<MediaSource>
     private let index: Mutex<KeyframeIndex>
@@ -854,7 +909,10 @@ public final class Demuxer: Sendable {
         let logKey = source.logKey
         let reopenErrors = source.reopenErrors
         chunkIndex = source.formatName == "avi" ? source.videoStreamIndex.map { source.indexedPositions(streamIndex: $0) } ?? [] : []
-        clusterCheck = source.formatName.contains("matroska") ? MatroskaClusterCheck(url: url) : nil
+        // Cluster CRC verification opens a second handle and rereads entire
+        // clusters. Avoid competing with playback on a mounted network volume.
+        mountedShare = source.mountedShare
+        clusterCheck = !mountedShare && source.formatName.contains("matroska") ? MatroskaClusterCheck(url: url) : nil
         self.source = Mutex(source)
         self.index = Mutex(keyframes)
         commands.withLock { $0 = [.setActiveStreams(active)] }

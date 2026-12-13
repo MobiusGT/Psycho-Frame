@@ -48,7 +48,8 @@ import Testing
 
                 _ = try await controller.load(.file(url))
                 #expect(controller.mediaInfo?.videoStreamIndex != nil)
-                #expect((controller.packetIndex?.count ?? 0) >= 25)
+                let index = try #require(await controller.waitForPacketIndex())
+                #expect(index.count >= 25)
 
                 await controller.play()
                 try await Task.sleep(for: .milliseconds(25))
@@ -597,7 +598,7 @@ import Testing
             audioOutputEnabled: false, gopRingBufferMaxFrames: 5
         ))
         try await player.open(.file(url))
-        let index = try #require(player.packetIndex)
+        let index = try #require(await player.waitForPacketIndex())
         let anchor = index.rationalTime(for: index.entries[12])
         let strip = await player.bufferedFrames(around: anchor, radius: .max)
         #expect(strip.map(\.pts.rawPTS) == index.entries[10...14].map(\.pts))
