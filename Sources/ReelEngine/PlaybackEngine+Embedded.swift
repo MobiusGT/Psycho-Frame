@@ -66,6 +66,18 @@ extension PlaybackEngine {
         session?.demuxer
     }
 
+    package var audioVolume: Double {
+        volume
+    }
+
+    package var isAudioMuted: Bool {
+        muted
+    }
+
+    package var hasActiveAudioSession: Bool {
+        session?.audio != nil
+    }
+
     package var videoPixelCropInsets: (top: Int, bottom: Int, left: Int, right: Int) {
         guard let par = session?.demuxer.videoParameters?.pointer.pointee,
               let side = av_packet_side_data_get(par.coded_side_data, par.nb_coded_side_data, AV_PKT_DATA_FRAME_CROPPING),

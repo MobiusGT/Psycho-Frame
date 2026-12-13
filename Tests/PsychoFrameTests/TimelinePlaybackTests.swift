@@ -157,4 +157,87 @@ func waitForTimeline(_ predicate: () async -> Bool) async throws {
             try await player.playRange(.init(startMs: 0, endMs: 100))
         }
     }
+
+    @Test func multiJumpKeyframeAndCoalescedSeeking() async throws {
+        let fixtures = try Fixtures()
+        defer { withExtendedLifetime(fixtures) {} }
+        let url = try await fixtures.timeline("seeking.mkv")
+        let player = PsychoFrameController(configuration: .init(
+            enabledCapabilities: [.packetIndex, .gopRingBuffer, .liveASSOverride, .subtitleBoundingRects],
+            audioOutputEnabled: true
+        ))
+        try await player.load(.file(url))
+
+        // Duration and relative jumps (25fps, keyframes every 5 frames = 0.2s).
+        let duration = try #require(player.durationSeconds)
+        #expect(duration >= 1.9 && duration <= 2.1)
+
+        let script = """
+        [Script Info]
+        ScriptType: v4.00+
+        PlayResX: 128
+        PlayResY: 80
+        ScaledBorderAndShadow: yes
+
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        Style: Default,Helvetica Neue,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,1,0,2,4,4,4,1
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:00.00,0:00:00.80,Default,,0,0,0,,{\\an8\\pos(64,12)}EARLY
+        Dialogue: 0,0:00:01.00,0:00:01.90,Default,,0,0,0,,{\\an2\\pos(64,74)}LATE
+        """
+        try await player.setLiveASSOverride(script, slot: .primary)
+        #expect((player.renderedSubtitleRects.first?.normalizedRect.midY ?? 1) < 0.45)
+
+        // Relative seek forward +0.6s and back -0.4s.
+        try await player.seek(bySeconds: 0.6, exact: true)
+        #expect(player.currentFrameIndex == 15)
+        try await player.seek(bySeconds: -0.4, exact: true)
+        #expect(player.currentFrameIndex == 5)
+
+        // Keyframe stepping via VideoPacketIndex.
+        try await player.seekToKeyframe(direction: .forward)
+        #expect(player.currentFrameIndex == 10)
+        try await player.seekToKeyframe(direction: .forward)
+        #expect(player.currentFrameIndex == 15)
+        try await player.seekToKeyframe(direction: .backward)
+        #expect(player.currentFrameIndex == 10)
+        try await player.seekToKeyframe(direction: .backward)
+        #expect(player.currentFrameIndex == 5)
+
+        // Rapid coalesced scrub drag while paused followed by exact commit lands cleanly with synced subtitles.
+        for step in 1...8 {
+            player.seekCoalesced(to: CMTime(seconds: Double(step) * 0.18, preferredTimescale: 1_000_000), exact: false)
+        }
+        player.seekCoalesced(to: CMTime(seconds: 1.2, preferredTimescale: 1_000_000), exact: true)
+        try await waitForTimeline {
+            player.coalescedSeekTask == nil && player.playbackState == .paused && player.currentFrameIndex == 30
+        }
+        #expect((player.renderedSubtitleRects.first?.normalizedRect.midY ?? 0) > 0.55)
+
+        // Rapid coalesced scrub drag while playing resumes playback and audio cleanly at final target.
+        let engine = try #require(player.engine)
+        let observedGens = Mutex<Set<UInt64>>([])
+        await engine.setAudioObserver { _, generation in
+            observedGens.withLock { _ = $0.insert(generation) }
+        }
+        await player.play()
+        #expect(player.playbackState == .playing)
+        let preScrubGen = await player.clock.generation
+        for target in [0.2, 1.5, 0.4, 1.3, 0.8] {
+            player.seekCoalesced(to: CMTime(seconds: target, preferredTimescale: 1_000_000), exact: false)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        player.seekCoalesced(to: CMTime(seconds: 1.2, preferredTimescale: 1_000_000), exact: true)
+        try await waitForTimeline {
+            player.coalescedSeekTask == nil
+                && player.playbackState == .playing
+                && player.clock.currentTime.seconds >= 1.15
+                && observedGens.withLock { $0.contains { $0 > preScrubGen } }
+        }
+        #expect(player.playbackState == .playing)
+        await player.close()
+    }
 }

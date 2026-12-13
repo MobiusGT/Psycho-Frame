@@ -221,8 +221,8 @@ public actor PlaybackEngine: PlayerEngine {
     /// The background exact seek landed while the drag was still held; release settles it.
     private var backgroundExactLanded = false
     private var playbackRate: Float = 1
-    private var volume = VolumeCurve.firstRunVolume
-    private var muted = false
+    var volume = VolumeCurve.firstRunVolume
+    var muted = false
     private var timeInterval: Double = 0.1
     private var lastPeriodicSave: MediaTime?
     private var lastStoredRange: ClosedRange<MediaTime>?
@@ -816,7 +816,7 @@ public actor PlaybackEngine: PlayerEngine {
     }
 
     func attachAudioIfNeeded() async {
-        if configuration.embedded, muted || configuration.audioMode == .headless { return }
+        if configuration.embedded, configuration.audioMode == .headless { return }
         if shared.audioOutput.withLock({ $0 }) == nil,
            let output = AudioOutput.attach(to: synchronizer, mode: configuration.audioMode,
                                            environment: configuration.environment, sharedRoute: !configuration.embedded) {
@@ -834,18 +834,8 @@ public actor PlaybackEngine: PlayerEngine {
     }
 
     public func setMuted(_ muted: Bool) async {
-        if configuration.embedded, configuration.audioMode == .headless { return }
-        if configuration.embedded, self.muted != muted {
-            self.muted = muted
-            if muted {
-                await detachAudioOutput()
-            } else if session?.audio != nil {
-                await attachAudioIfNeeded()
-                await restartAudio()
-            }
-            return
-        }
         self.muted = muted
+        if configuration.embedded, configuration.audioMode == .headless { return }
         await shared.audioOutput.withLock({ $0 })?.setMuted(muted)
     }
 

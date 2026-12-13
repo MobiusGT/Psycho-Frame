@@ -311,7 +311,7 @@ extension PsychoFrameController {
         return SubtitleRenderGeometry.resolve(geometry: geometry, containerSize: nil, backingScale: 1.0)
     }
 
-    func refreshActiveSubtitles() async {
+    func refreshActiveSubtitles(atMsOverride: Int64? = nil) async {
         guard let subEngine = subtitleEngine else { return }
         subtitleRenderGeneration &+= 1
         let renderGen = subtitleRenderGeneration
@@ -333,7 +333,7 @@ extension PsychoFrameController {
         }
 
         let includeRects = configuration.isEnabled(.subtitleBoundingRects)
-        let timestampMs = activeSubtitleTimestampMs()
+        let timestampMs = atMsOverride ?? activeSubtitleTimestampMs()
         let output = await subEngine.renderFrame(
             atMs: timestampMs,
             geometry: renderGeometry,

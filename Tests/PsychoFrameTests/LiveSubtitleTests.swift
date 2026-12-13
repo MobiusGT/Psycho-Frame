@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -5,6 +6,7 @@ import QuartzCore
 @testable import PsychoFrame
 import ReelCore
 @testable import ReelEngine
+import SwiftUI
 import Testing
 
 @Suite @MainActor struct LiveSubtitleTests {
@@ -724,6 +726,250 @@ import Testing
         #expect(layer.sublayers?.first?.isHidden == true)
     }
 
+    // MARK: - 9. M8A Stability: Zero Vertical Bounce & Bottom-to-Top Pop Regressions
+
+    @Test func karaokeAndVaryingDescendersKeepSteadyBaselineWithoutImplicitActions() async throws {
+        let engine = try await PsychoFrameSubtitleEngine.make(
+            referenceWhiteNits: 203,
+            activeSlot: .primary,
+            visibility: SubtitleVisibility(embedded: true, liveOverride: true)
+        )
+        // Use a fractional Retina height matching PsychoFrameHarness (1180x720 -> 863 x 485.4375 at 2x).
+        let containerSize = CGSize(width: 863, height: 485.4375)
+        let backingScale: CGFloat = 2.0
+        let container = CALayer()
+        container.frame = CGRect(origin: .zero, size: containerSize)
+        container.contentsScale = backingScale
+        container.isGeometryFlipped = true
+        let host = SubtitleOverlayHost(container: container, policy: SubtitleDynamicRangePolicy())
+
+        // Implicit Core Animation transitions MUST be suppressed on subtitle layer updates.
+        for key in ["frame", "position", "bounds", "contents", "hidden", "contentsScale", "opacity"] {
+            #expect(host.contentLayer.action(forKey: key) is NSNull)
+        }
+
+        let geometry = ViewportGeometry(
+            video: VideoGeometry(codedSize: VideoSize(width: 1920, height: 1080)),
+            policy: .default,
+            transform: .identity
+        )
+        let renderGeometry = SubtitleRenderGeometry.resolve(
+            geometry: geometry,
+            containerSize: containerSize,
+            backingScale: backingScale
+        )
+
+        // 1) Multi-frame karaoke \kf sweep: vertical bounds must stay rock-steady across every frame.
+        let karaokeASS = """
+        [Script Info]
+        ScriptType: v4.00+
+        PlayResX: 1920
+        PlayResY: 1080
+        ScaledBorderAndShadow: yes
+
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        Style: Default,Helvetica Neue,72,&H0000FFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,0,2,40,40,48,1
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\an2}{\\kf30}Ka{\\kf30}ra{\\kf30}o{\\kf30}ke {\\kf30}Sweep
+        """
+        try await engine.setLiveASSOverride(karaokeASS, slot: .primary)
+
+        var karaokeFrames: [CGRect] = []
+        for ms in stride(from: Int64(100), through: 1_200, by: 100) {
+            let output = await engine.renderFrame(
+                atMs: ms,
+                geometry: renderGeometry,
+                isVideoHDR: false,
+                includeBoundingRects: true,
+                allowCache: false
+            )
+            host.display(output, geometry: geometry)
+            #expect(!host.contentLayer.isHidden)
+            let frame = host.contentLayer.frame
+            // Every edge must snap cleanly to the backing pixel grid (0.5 pt increments at 2x).
+            for coord in [frame.minX, frame.maxX, frame.minY, frame.maxY] {
+                #expect(abs(coord * backingScale - (coord * backingScale).rounded()) < 1e-6)
+            }
+            karaokeFrames.append(frame)
+        }
+        let firstKaraoke = try #require(karaokeFrames.first)
+        for frame in karaokeFrames {
+            #expect(frame.minY == firstKaraoke.minY)
+            #expect(frame.maxY == firstKaraoke.maxY)
+        }
+
+        // 2) Varying-descender cues on the exact same \an2 baseline: top edge never bounces upward,
+        //    and returning to identical text lands on the exact same pixel row.
+        let descenderASS = """
+        [Script Info]
+        ScriptType: v4.00+
+        PlayResX: 1920
+        PlayResY: 1080
+        ScaledBorderAndShadow: yes
+
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        Style: Default,Helvetica Neue,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,0,2,40,40,48,1
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:00.00,0:00:00.40,Default,,0,0,0,,{\\an2}AAAA
+        Dialogue: 0,0:00:00.40,0:00:00.80,Default,,0,0,0,,{\\an2}Aggg
+        Dialogue: 0,0:00:00.80,0:00:01.20,Default,,0,0,0,,{\\an2}AAAA
+        Dialogue: 0,0:00:01.20,0:00:01.60,Default,,0,0,0,,{\\an2}Aqqy
+        Dialogue: 0,0:00:01.60,0:00:02.00,Default,,0,0,0,,{\\an2}AAAA
+        """
+        try await engine.setLiveASSOverride(descenderASS, slot: .primary)
+        var descenderFrames: [CGRect] = []
+        for ms in [Int64(200), 600, 1_000, 1_400, 1_800] {
+            let output = await engine.renderFrame(
+                atMs: ms,
+                geometry: renderGeometry,
+                isVideoHDR: false,
+                includeBoundingRects: true,
+                allowCache: false
+            )
+            host.display(output, geometry: geometry)
+            let frame = host.contentLayer.frame
+            for coord in [frame.minX, frame.maxX, frame.minY, frame.maxY] {
+                #expect(abs(coord * backingScale - (coord * backingScale).rounded()) < 1e-6)
+            }
+            descenderFrames.append(frame)
+        }
+        // Identical cues return to exact same vertical bounds; descender cues keep cap-height locked.
+        #expect(descenderFrames[0].minY == descenderFrames[2].minY)
+        #expect(descenderFrames[0].maxY == descenderFrames[2].maxY)
+        #expect(descenderFrames[0].minY == descenderFrames[4].minY)
+        #expect(descenderFrames[0].maxY == descenderFrames[4].maxY)
+        #expect(abs(descenderFrames[1].minY - descenderFrames[0].minY) <= 0.5)
+        #expect(abs(descenderFrames[3].minY - descenderFrames[0].minY) <= 0.5)
+        // All bottom-aligned cues stay strictly in the bottom third of the viewport.
+        for frame in descenderFrames {
+            #expect(frame.minY > containerSize.height * 0.65)
+            #expect(frame.maxY <= containerSize.height)
+        }
+    }
+
+    @Test func embeddedMKVBottomAlignedSubtitlesNeverPopToTopInViewport() async throws {
+        // 1) Unit-check embedded text normalization: uniform shiftOrigin, deduplication, and ReadOrder.
+        let rawEvents = [
+            SubtitleTextEvent(start: .milliseconds(0), end: .milliseconds(500), fields: "0,,Default,,0,0,0,,Line One\r\n"),
+            SubtitleTextEvent(start: .milliseconds(0), end: .milliseconds(500), fields: "0,,Default,,0,0,0,,Line One"),
+            SubtitleTextEvent(start: .milliseconds(500), end: .milliseconds(1_000), fields: "0,,Default,,0,0,0,,Line Two")
+        ]
+        let normalized = ContainerSubtitleLoader.normalizeEmbeddedTextEvents(
+            rawEvents,
+            readOrders: [10, 10, 11],
+            shiftOrigin: .milliseconds(83)
+        )
+        #expect(normalized.count == 2)
+        // Both events shifted uniformly by 83ms so Line One ends cleanly before Line Two starts (no overlap).
+        #expect(normalized[0].start == .zero)
+        #expect(normalized[0].end == .milliseconds(417))
+        #expect(normalized[1].start == .milliseconds(417))
+        #expect(normalized[1].end == .milliseconds(917))
+        #expect(normalized[0].readOrder == 10 && normalized[1].readOrder == 11)
+        #expect(normalized[0].fields == "0,,Default,,0,0,0,,Line One")
+
+        // 2) Full end-to-end embedded MKV (with B-frame non-zero origin) inside PsychoFrameViewport.
+        let fixtures = try Fixtures()
+        defer { withExtendedLifetime(fixtures) {} }
+        let assScript = """
+        [Script Info]
+        ScriptType: v4.00+
+        PlayResX: 640
+        PlayResY: 360
+        ScaledBorderAndShadow: yes
+
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        Style: Default,Helvetica Neue,44,&H0000FF00,&H0000FF00,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,2,0,2,20,20,16,1
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,{\\an2}FIRST BOTTOM LINE
+        Dialogue: 0,0:00:00.48,0:00:01.00,Default,,0,0,0,,{\\an2}OVERLAP BOTTOM LINE
+        Dialogue: 0,0:00:01.00,0:00:01.50,Default,,0,0,0,,{\\an2}SECOND BOTTOM LINE
+        Dialogue: 0,0:00:01.50,0:00:02.00,Default,,0,0,0,,{\\an2}THIRD BOTTOM LINE
+        """
+        let assURL = try fixtures.write("bottom_cues.ass", assScript)
+        let mkvURL = try await fixtures.make("bottom_bframes.mkv", [
+            "-f", "lavfi", "-i", "color=c=black:s=640x360:r=24:d=2",
+            "-i", assURL.path(percentEncoded: false),
+            "-map", "0:v", "-map", "1:s",
+            "-c:v", "mpeg2video", "-bf", "2", "-c:s", "ass"
+        ])
+
+        let controller = PsychoFrameController(configuration: .init(
+            enabledCapabilities: [.subtitleBoundingRects],
+            audioOutputEnabled: false
+        ))
+        let hosting = NSHostingView(rootView: PsychoFrameViewport(controller: controller))
+        hosting.sizingOptions = []
+        hosting.frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+        hosting.layoutSubtreeIfNeeded()
+        defer { withExtendedLifetime(hosting) {} }
+
+        try await controller.open(.file(mkvURL))
+        let surface = try #require(controller.viewportHost)
+        let surfaceLayer = try #require(surface.layer)
+        let overlay = try #require(controller.subtitleLayerHost?.container)
+        let contentLayer = try #require(controller.subtitleLayerHost?.contentLayer)
+
+        // Overlay must NOT double-flip inside the flipped ViewportHostView layer, and disables actions.
+        #expect(surfaceLayer.isGeometryFlipped == true)
+        #expect(overlay.contentsAreFlipped() == true)
+        #expect(overlay.action(forKey: "frame") is NSNull)
+        #expect(contentLayer.action(forKey: "frame") is NSNull)
+
+        let subTrack = try #require(controller.mediaInfo?.streams.first { $0.kind == .subtitle })
+        try await controller.selectSubtitleTrack(subTrack.index)
+
+        // Verify across every cue (including the slight overlap at 0.49s and back-to-back at 1.00s).
+        for ms in [120, 350, 490, 700, 1_050, 1_300, 1_700] {
+            try await controller.seek(CMTime(value: Int64(ms), timescale: 1_000))
+            await controller.subtitleRefreshTask?.value
+            #expect(!contentLayer.isHidden)
+
+            let videoRect = controller.videoContentRect
+            let inSurface = overlay.convert(contentLayer.frame, to: surfaceLayer)
+            // In top-down surface coordinates, bottom subtitles MUST sit in the lower half, never at top.
+            #expect(inSurface.minY > videoRect.minY + videoRect.height * 0.50,
+                    "Cue at \(ms)ms jumped upward: \(inSurface) in \(videoRect)")
+            #expect(inSurface.maxY <= videoRect.maxY + 2.0)
+
+            // Also verify actual Core Animation rendered pixels land strictly in the bottom half.
+            let rendered = try #require(Self.renderTopDownLayer(surfaceLayer, width: 640, height: 360))
+            let (topGreen, bottomGreen) = Self.countGreenPixelsTopVsBottom(rendered)
+            #expect(bottomGreen > 50, "Expected visible bottom subtitle pixels at \(ms)ms")
+            #expect(topGreen == 0, "Subtitle pixels leaked to top half at \(ms)ms: top=\(topGreen)")
+        }
+
+        // Also confirm standalone flipped vs unflipped CALayer hosts both keep bottom subtitles at bottom.
+        let sampleOutput = try #require(controller.lastSubtitleOverlay)
+        let geometry = try #require(controller.viewportGeometry)
+        for flipped in [true, false] {
+            let standalone = CALayer()
+            standalone.frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+            standalone.contentsScale = 1.0
+            standalone.isGeometryFlipped = flipped
+            let standaloneHost = SubtitleOverlayHost(container: standalone, policy: SubtitleDynamicRangePolicy())
+            standaloneHost.display(sampleOutput, geometry: geometry)
+            let frame = standaloneHost.contentLayer.frame
+            if flipped {
+                #expect(frame.minY > 180)
+            } else {
+                // In bottom-up CALayer coordinates, bottom of screen has small y (< 180).
+                #expect(frame.maxY < 180)
+            }
+        }
+
+        await controller.teardown()
+    }
+
     // MARK: - Test Helpers
 
     private static func simpleASS(
@@ -999,6 +1245,45 @@ import Testing
         let bytes = rasterBGRA(image)
         let offset = (y * image.width + x) * 4
         return (r: bytes[offset + 2], g: bytes[offset + 1], b: bytes[offset], a: bytes[offset + 3])
+    }
+
+    private static func renderTopDownLayer(_ layer: CALayer, width: Int, height: Int) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: width * 4,
+                  space: space,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+              ) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+        layer.render(in: ctx)
+        return ctx.makeImage()
+    }
+
+    private nonisolated static func countGreenPixelsTopVsBottom(_ image: CGImage) -> (top: Int, bottom: Int) {
+        let bytes = rasterBGRA(image)
+        let w = image.width
+        let h = image.height
+        let midY = h / 2
+        var top = 0
+        var bottom = 0
+        for y in 0..<h {
+            for x in 0..<w {
+                let offset = (y * w + x) * 4
+                let b = bytes[offset]
+                let g = bytes[offset + 1]
+                let r = bytes[offset + 2]
+                let a = bytes[offset + 3]
+                if a > 32, g > 140, g > r &+ 40, g > b &+ 40 {
+                    if y < midY { top += 1 } else { bottom += 1 }
+                }
+            }
+        }
+        return (top, bottom)
     }
 }
 

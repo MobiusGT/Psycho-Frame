@@ -21,12 +21,20 @@ enum LoadedEmbeddedSubtitlePayload: Sendable {
     case bitmap(BitmapSubtitleTimeline)
 }
 
+/// Decoded embedded text event retaining optional Matroska `ReadOrder` for faithful libass ordering.
+struct EmbeddedTextEvent: Sendable, Hashable {
+    let start: MediaTime
+    let end: MediaTime
+    let fields: String
+    let readOrder: Int?
+}
+
 /// Decoded embedded text track retained in memory so `clearRegisteredFonts()` can rebuild the
 /// private `ASS_Library` cleanly without re-reading disk.
 struct EmbeddedTextTrackSpec: Sendable {
     let header: String
     let format: SubtitleFormat
-    let events: [SubtitleTextEvent]
+    let events: [EmbeddedTextEvent]
 }
 
 /// Per-instance `libass` log sink. Routed through CReelDeps's `_Thread_local` thread sink so two
@@ -209,7 +217,11 @@ private final class ASSContext {
         guard let track = ass_new_track(library) else {
             throw SubtitleError.parseFailed("ass_new_track returned nil")
         }
-        let header = spec.header.isEmpty ? Self.fallbackASSHeader(fontFamily: defaultFamily) : spec.header
+        var header = spec.header.isEmpty ? Self.fallbackASSHeader(fontFamily: defaultFamily) : spec.header
+        if !header.contains("[Events]") {
+            if !header.hasSuffix("\n") { header.append("\n") }
+            header.append("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+        }
         withSink {
             var headerBytes = Array(header.utf8)
             headerBytes.withUnsafeMutableBufferPointer { buffer in
@@ -220,7 +232,9 @@ private final class ASSContext {
             for (index, event) in spec.events.enumerated() {
                 let startMs = Int64(event.start.milliseconds.rounded())
                 let durationMs = max(0, Int64(event.end.milliseconds.rounded()) - startMs)
-                var chunk = Array("\(index + 1),\(event.fields)".utf8)
+                guard durationMs > 0 else { continue }
+                let readOrder = event.readOrder ?? (index + 1)
+                var chunk = Array("\(readOrder),\(event.fields)".utf8)
                 chunk.withUnsafeMutableBufferPointer { buffer in
                     buffer.baseAddress?.withMemoryRebound(to: CChar.self, capacity: buffer.count) { ptr in
                         ass_process_chunk(track, ptr, Int32(buffer.count), startMs, durationMs)
@@ -864,7 +878,8 @@ actor PsychoFrameSubtitleEngine {
         var node: UnsafeMutablePointer<ASS_Image>? = head
         while let current = node {
             let value = current.pointee
-            if value.w > 0, value.h > 0 {
+            let opacity = 255 - (value.color & 0xFF)
+            if value.w > 0, value.h > 0, opacity > 0 {
                 let raw = PixelRect(x: Int(value.dst_x), y: Int(value.dst_y), width: Int(value.w), height: Int(value.h))
                 rawUnion = rawUnion.map { $0.union(raw) } ?? raw
                 if let tight = Self.tightBounds(of: value) {
@@ -894,7 +909,8 @@ actor PsychoFrameSubtitleEngine {
         node = head
         while let current = node {
             let val = current.pointee
-            if val.w > 0, val.h > 0,
+            let opacity = 255 - (val.color & 0xFF)
+            if val.w > 0, val.h > 0, opacity > 0,
                Int(val.dst_x) >= bounds.x,
                Int(val.dst_y) >= bounds.y,
                Int(val.dst_x + val.w) <= bounds.maxX,
@@ -1319,30 +1335,121 @@ enum ContainerSubtitleLoader {
                 }
                 return .bitmap(timeline)
             } else {
+                let isMatroskaASS = format == .ass && reader.formatName.contains("matroska")
                 var events: [SubtitleTextEvent] = []
+                var readOrders: [Int?] = []
                 while let packet = try reader.readPacket() {
                     try Task.checkCancellation()
                     guard packet.streamIndex == streamIndex else { continue }
+                    // Matroska S_TEXT/ASS packets store event duration solely in BlockDuration;
+                    // 0-duration packets never render in ASS and must not become 5-second default cues.
+                    if isMatroskaASS, packet.rawDuration <= 0 { continue }
                     let sourcePacket = SubtitleSourcePacket(packet)
+                    let packetReadOrder = format == .ass ? parseMatroskaASSReadOrder(from: sourcePacket.data) : nil
                     guard let update = try? decoder.decodeText(sourcePacket) else { continue }
                     switch update {
                     case .added(let added):
                         events.append(contentsOf: added)
+                        readOrders.append(contentsOf: Array(repeating: packetReadOrder, count: added.count))
                     case .replaced(let replaced, _):
                         events = replaced
+                        readOrders = Array(repeating: nil, count: replaced.count)
                     }
                 }
-                if shiftOrigin > .zero {
-                    events = events.map { event in
-                        guard event.start >= shiftOrigin else { return event }
-                        let newStart = event.start - shiftOrigin
-                        let newEnd = max(newStart, event.end - shiftOrigin)
-                        return SubtitleTextEvent(start: newStart, end: newEnd, fields: event.fields)
-                    }
-                }
-                return .text(EmbeddedTextTrackSpec(header: decoder.header, format: format, events: events))
+                let normalized = normalizeEmbeddedTextEvents(
+                    events,
+                    readOrders: readOrders,
+                    shiftOrigin: shiftOrigin
+                )
+                return .text(EmbeddedTextTrackSpec(header: decoder.header, format: format, events: normalized))
             }
         }
+    }
+
+    private struct DedupeKey: Hashable {
+        let startMs: Int64
+        let endMs: Int64
+        let fields: String
+    }
+
+    /// Normalizes timeline origin uniformly, strips trailing line breaks, deduplicates repeated
+    /// packets, and preserves distinct Matroska `ReadOrder` values without dropping lines from
+    /// muxers that emit duplicate `ReadOrder = 0` values.
+    static func normalizeEmbeddedTextEvents(
+        _ events: [SubtitleTextEvent],
+        readOrders: [Int?],
+        shiftOrigin: MediaTime
+    ) -> [EmbeddedTextEvent] {
+        var deduped: [EmbeddedTextEvent] = []
+        deduped.reserveCapacity(events.count)
+        var seen: Set<DedupeKey> = []
+        seen.reserveCapacity(events.count)
+
+        for (index, rawEvent) in events.enumerated() {
+            let start: MediaTime
+            let end: MediaTime
+            if shiftOrigin > .zero {
+                let shiftedEnd = rawEvent.end - shiftOrigin
+                guard shiftedEnd > .zero else { continue }
+                start = max(.zero, rawEvent.start - shiftOrigin)
+                end = shiftedEnd
+            } else {
+                start = max(.zero, rawEvent.start)
+                end = rawEvent.end
+            }
+            let startMs = Int64(start.milliseconds.rounded())
+            let endMs = Int64(end.milliseconds.rounded())
+            guard endMs > startMs else { continue }
+
+            let cleanedFields = trimTrailingNewlines(rawEvent.fields)
+            let key = DedupeKey(startMs: startMs, endMs: endMs, fields: cleanedFields)
+            guard seen.insert(key).inserted else { continue }
+
+            let order = index < readOrders.count ? readOrders[index] : nil
+            deduped.append(EmbeddedTextEvent(start: start, end: end, fields: cleanedFields, readOrder: order))
+        }
+
+        var usedOrders: Set<Int> = []
+        var hasDistinctValidOrders = !deduped.isEmpty
+        var maxOrder = 0
+        for event in deduped {
+            guard let order = event.readOrder, order >= 0, usedOrders.insert(order).inserted else {
+                hasDistinctValidOrders = false
+                break
+            }
+            if order > maxOrder { maxOrder = order }
+        }
+        if hasDistinctValidOrders {
+            return deduped
+        }
+        return deduped.enumerated().map { idx, event in
+            EmbeddedTextEvent(start: event.start, end: event.end, fields: event.fields, readOrder: idx + 1)
+        }
+    }
+
+    private static func parseMatroskaASSReadOrder(from data: Data) -> Int? {
+        guard let commaIndex = data.firstIndex(of: UInt8(ascii: ",")),
+              commaIndex > data.startIndex else { return nil }
+        let prefix = data[data.startIndex..<commaIndex]
+        guard let text = String(bytes: prefix, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespaces),
+              let value = Int(text), value >= 0 else { return nil }
+        return value
+    }
+
+    private static func trimTrailingNewlines(_ text: String) -> String {
+        let scalars = text.unicodeScalars
+        var end = scalars.endIndex
+        while end > scalars.startIndex {
+            let prev = scalars.index(before: end)
+            let scalar = scalars[prev]
+            if scalar == "\r" || scalar == "\n" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return end == scalars.endIndex ? text : String(scalars[..<end])
     }
 
     private static func metadataValue(_ dict: OpaquePointer?, key: String) -> String? {

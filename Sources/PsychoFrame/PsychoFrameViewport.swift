@@ -49,7 +49,7 @@ private struct ViewportSurface: NSViewRepresentable {
 final class ViewportHostView: NSView {
     private weak var controller: PsychoFrameController?
     private var video: AVSampleBufferDisplayLayer?
-    private let subtitles = CALayer()
+    private let subtitles: CALayer = NoActionCALayer()
     private var onVideoRectChange: ((CGRect) -> Void)?
     private var lastReportedRect: CGRect = .zero
     private var pendingReport: Task<Void, Never>?
@@ -65,7 +65,8 @@ final class ViewportHostView: NSView {
         clipsToBounds = true
         layer = container
         wantsLayer = true
-        subtitles.isGeometryFlipped = true
+        // Keep `subtitles.isGeometryFlipped == false`: `container` is already top-down, and
+        // `CALayer.isGeometryFlipped` flips relative to its superlayer (flipping again inverts Y).
     }
 
     @available(*, unavailable)

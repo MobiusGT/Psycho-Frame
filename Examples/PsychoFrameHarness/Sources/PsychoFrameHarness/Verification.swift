@@ -197,6 +197,20 @@ final class Verification {
         try verify(stepped?.pts == strip[3].pts && back?.pts == frame.pts && elapsed < .milliseconds(5),
                    String(format: "%.3f ms forward, reverse PTS %@", Double(elapsed.components.attoseconds) / 1e15,
                           String(back?.pts.rawPTS ?? -1)))
+        stage = "Multi-jump and audio controls"
+        let interactiveAudio = Session.interactiveConfiguration().audioOutputEnabled
+        await player.setVolume(0.75)
+        await player.setMuted(true)
+        let controlsOK = interactiveAudio && abs(player.volume - 0.75) < 0.001 && player.isMuted
+        await player.setMuted(false)
+        await player.setVolume(1.0)
+        try await player.seek(bySeconds: 0.5, exact: true)
+        let jumpedMs = (await player.currentFrameSnapshot())?.pts.milliseconds ?? -1
+        try await player.seekToKeyframe(direction: .backward)
+        let keyframeIndex = player.currentFrameIndex ?? -1
+        try await player.seek(CMTime(value: 1, timescale: 1))
+        try verify(controlsOK && abs(jumpedMs - 1500) <= 45 && keyframeIndex == 25,
+                   "interactive audio \(interactiveAudio), +0.5s -> \(Int(jumpedMs)) ms, prev KF #\(keyframeIndex)")
         stage = "Raw Metal YCbCr"
         let device = try require(MTLCreateSystemDefaultDevice(), "No Metal device")
         var cache: CVMetalTextureCache?

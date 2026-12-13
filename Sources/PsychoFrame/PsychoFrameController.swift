@@ -14,6 +14,28 @@ public final class PsychoFrameController {
     public internal(set) var playbackState: PlaybackState = .idle
     public internal(set) var tracks: TrackState?
     public private(set) var rate: Double = 1
+
+    /// Normalized output volume in `0.0...1.0` (default `1.0`). Maps to `PlaybackEngine`'s `0...100`
+    /// perceptual volume scale (`1.0` -> linear gain `1.0`).
+    public var volume: Float = 1.0 {
+        didSet {
+            let clamped = Self.clampVolume(volume)
+            if volume != clamped {
+                volume = clamped
+                return
+            }
+            guard volume != oldValue else { return }
+            scheduleAudioControlSync()
+        }
+    }
+
+    /// Explicit mute toggle for this player instance (independent of `slowMotionAudioPolicy`).
+    public var isMuted: Bool = false {
+        didSet {
+            guard isMuted != oldValue else { return }
+            scheduleAudioControlSync()
+        }
+    }
     public private(set) var packetIndex: VideoPacketIndex?
     public internal(set) var videoContentRect: CGRect = .zero {
         didSet {
@@ -97,6 +119,11 @@ public final class PsychoFrameController {
     @ObservationIgnored var burstHandler: (@MainActor @Sendable (FrameStepAudioBurst) -> Void)?
     @ObservationIgnored var burstPlayer: BurstPlayer?
     @ObservationIgnored var audioRevision: UInt64 = 0
+    @ObservationIgnored var audioControlSyncTask: Task<Void, Never>?
+    @ObservationIgnored var seekRevision: UInt64 = 0
+    @ObservationIgnored var coalescedSeekTask: Task<Void, Never>?
+    @ObservationIgnored var pendingCoalescedSeek: (time: CMTime, exact: Bool)?
+    @ObservationIgnored var pendingSeekTargetSeconds: Double?
     public internal(set) var externalAudioSource: ExternalAudioSource?
     public internal(set) var audioPeaks: AudioWaveformPeaks?
 
@@ -118,6 +145,8 @@ public final class PsychoFrameController {
         burstPlayer?.stop()
         events?.cancel()
         displayOverrideSyncTask?.cancel()
+        audioControlSyncTask?.cancel()
+        coalescedSeekTask?.cancel()
         subtitleEngineCreationTask?.cancel()
         subtitleRefreshTask?.cancel()
         subtitlePlaybackTask?.cancel()
@@ -206,6 +235,9 @@ public final class PsychoFrameController {
         events?.cancel()
         displayOverrideSyncTask?.cancel()
         displayOverrideSyncTask = nil
+        audioControlSyncTask?.cancel()
+        audioControlSyncTask = nil
+        cancelCoalescedSeek()
         observation?.setHandler(nil)
         pending?.cancel()
         ringBuffer?.evictAll()
@@ -236,7 +268,9 @@ public final class PsychoFrameController {
         // can adopt the very same renderer, including queued and paused samples.
         let targetLayer = displayLayer ?? AVSampleBufferDisplayLayer()
         sessionDisplayLayer = targetLayer
-        let task = Task { [rate, configuration] () throws -> OpenPayload in
+        let initialVolume = Double(volume) * 100.0
+        let initialMuted = effectiveEngineMuted
+        let task = Task { [rate, configuration, initialVolume, initialMuted] () throws -> OpenPayload in
             _ = await pending?.result
             await previous?.close()
             try Task.checkCancellation()
@@ -244,7 +278,8 @@ public final class PsychoFrameController {
             try Task.checkCancellation()
             await player.attach(displayLayer: targetLayer)
             if let telemetry { await player.setVideoObservation(telemetry) }
-            await player.setMuted(configuration.slowMotionAudioPolicy.mutes(at: rate))
+            await player.setVolume(initialVolume)
+            await player.setMuted(initialMuted)
             await player.setRate(rate)
             async let indexedTask: VideoPacketIndex? = {
                 guard wantsPacketIndex else { return nil }
@@ -323,6 +358,8 @@ public final class PsychoFrameController {
             playbackState = state
             recomputeVideoContentRect()
             applyLayerDisplayPolicy()
+            await syncAudioControlsToEngine()
+            guard engine === player else { throw CancellationError() }
             await syncDisplayOverrides(reapplyPausedFrame: true)
             guard engine === player else { throw CancellationError() }
             listen(to: player)
@@ -342,6 +379,9 @@ public final class PsychoFrameController {
                 events = nil
                 displayOverrideSyncTask?.cancel()
                 displayOverrideSyncTask = nil
+                audioControlSyncTask?.cancel()
+                audioControlSyncTask = nil
+                cancelCoalescedSeek()
                 engine = nil
                 sessionDisplayLayer = nil
                 activeSource = nil
@@ -367,11 +407,14 @@ public final class PsychoFrameController {
     }
 
     public func play() async {
+        cancelCoalescedSeek()
         guard let engine, opening == nil else { return }
         burstPlayer?.stop()
         // Evict all GOP ring-buffer frames on Pause -> Play so normal playback carries zero extra footprint.
         ringBuffer?.evictAll()
         activeFrameRawPTS = nil
+        await syncAudioControlsToEngine()
+        guard self.engine === engine, opening == nil else { return }
         await engine.play()
         await updateState(from: engine)
         updateSubtitlePlaybackLoop()
@@ -379,6 +422,7 @@ public final class PsychoFrameController {
     }
 
     public func pause() async {
+        cancelCoalescedSeek()
         cancelActiveRange()
         await pauseTransport()
     }
@@ -407,7 +451,13 @@ public final class PsychoFrameController {
         try await seekTransport(time)
     }
 
-    func seekTransport(_ time: CMTime) async throws {
+    func seekTransport(_ time: CMTime, revision: UInt64? = nil) async throws {
+        let myRevision = revision ?? beginSeekGeneration(targetSeconds: clampedSecondsIfValid(time))
+        defer {
+            if self.seekRevision == myRevision {
+                self.pendingSeekTargetSeconds = nil
+            }
+        }
         burstPlayer?.stop()
         guard let engine, opening == nil else { throw EngineError.notOpen }
         guard time.isNumeric, let target = MediaTime(CMTimeAdd(clock.origin, time)) else {
@@ -415,10 +465,12 @@ public final class PsychoFrameController {
         }
         try Task.checkCancellation()
         guard let report = await engine.seekAndWait(.exact(target)) else { throw EngineError.decoderFailed("Seek timed out") }
-        guard !report.cancelled, self.engine === engine else { throw CancellationError() }
+        guard !report.cancelled, self.engine === engine, self.seekRevision == myRevision else { throw CancellationError() }
         await updateState(from: engine)
         let landed = await engine.lastLandedFrame()
-        guard await engine.currentGeneration == report.generation, self.engine === engine else { throw CancellationError() }
+        guard await engine.currentGeneration == report.generation,
+              self.engine === engine,
+              self.seekRevision == myRevision else { throw CancellationError() }
         if let landed, playbackState != .playing {
             let landedRaw = rawPTS(for: landed)
             activeFrameRawPTS = landedRaw
@@ -459,10 +511,53 @@ public final class PsychoFrameController {
         let speed = value.isFinite ? min(2, max(0.25, value)) : 1
         rate = speed
         guard let engine else { return }
-        await engine.setMuted(configuration.slowMotionAudioPolicy.mutes(at: speed))
+        await engine.setMuted(effectiveEngineMuted)
         guard self.engine === engine, rate == speed else { return }
         await engine.setRate(speed)
         await syncFollowers()
+    }
+
+    /// Sets normalized output volume in `0.0...1.0` and awaits synchronization to the active engine.
+    public func setVolume(_ value: Float) async {
+        let clamped = Self.clampVolume(value)
+        if volume != clamped {
+            volume = clamped
+        }
+        await syncAudioControlsToEngine()
+    }
+
+    /// Sets explicit mute state and awaits synchronization to the active engine.
+    public func setMuted(_ muted: Bool) async {
+        if isMuted != muted {
+            isMuted = muted
+        }
+        await syncAudioControlsToEngine()
+    }
+
+    var effectiveEngineMuted: Bool {
+        isMuted || configuration.slowMotionAudioPolicy.mutes(at: rate)
+    }
+
+    private static func clampVolume(_ value: Float) -> Float {
+        value.isFinite ? min(1.0, max(0.0, value)) : 1.0
+    }
+
+    private func scheduleAudioControlSync() {
+        guard engine != nil else { return }
+        audioControlSyncTask?.cancel()
+        audioControlSyncTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.syncAudioControlsToEngine()
+        }
+    }
+
+    func syncAudioControlsToEngine() async {
+        guard let engine else { return }
+        let targetVolume = Double(volume) * 100.0
+        let targetMuted = effectiveEngineMuted
+        await engine.setVolume(targetVolume)
+        guard self.engine === engine, !Task.isCancelled else { return }
+        await engine.setMuted(targetMuted)
     }
 
     public func close() async {
@@ -479,6 +574,9 @@ public final class PsychoFrameController {
         events = nil
         displayOverrideSyncTask?.cancel()
         displayOverrideSyncTask = nil
+        audioControlSyncTask?.cancel()
+        audioControlSyncTask = nil
+        cancelCoalescedSeek()
         engine = nil
         sessionDisplayLayer = nil
         activeSource = nil
@@ -508,7 +606,7 @@ public final class PsychoFrameController {
         for link in linked { await link.controller?.pause() }
     }
 
-    private func updateState(from player: PlaybackEngine) async {
+    func updateState(from player: PlaybackEngine) async {
         let state = await player.playbackState
         if engine === player { playbackState = state }
     }
@@ -520,6 +618,10 @@ public final class PsychoFrameController {
                 switch event {
                 case .stateChanged:
                     await self.updateState(from: player)
+                    if self.playbackState == .playing {
+                        self.ringBuffer?.evictAll()
+                        self.activeFrameRawPTS = nil
+                    }
                     self.updateSubtitlePlaybackLoop()
                     if self.playbackState == .playing, self.syncTask == nil, !self.followers.isEmpty {
                         await self.syncFollowers()

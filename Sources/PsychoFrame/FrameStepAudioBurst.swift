@@ -64,17 +64,19 @@ extension AudioReader {
 final class BurstPlayer {
     private var playback: Task<Void, Never>?
 
-    func play(_ burst: FrameStepAudioBurst) {
+    func play(_ burst: FrameStepAudioBurst, volume: Float = 1.0) {
         stop()
-        playback = Task { await Self.render(burst) }
+        let engineVolume = Double(min(1.0, max(0.0, volume))) * 100.0
+        playback = Task { await Self.render(burst, volume: engineVolume) }
     }
 
     @concurrent
-    private static func render(_ burst: FrameStepAudioBurst) async {
+    private static func render(_ burst: FrameStepAudioBurst, volume: Double) async {
         guard !Task.isCancelled, let buffer = burst.buffer else { return }
         let clock = AVSampleBufferRenderSynchronizer()
         clock.delaysRateChangeUntilHasSufficientMediaData = false
         guard let output = AudioOutput.attach(to: clock, mode: .playback, sharedRoute: false) else { return }
+        await output.setVolume(volume)
         _ = await output.enqueueImmediately(buffer)
         if !Task.isCancelled {
             clock.setRate(1, time: .zero)

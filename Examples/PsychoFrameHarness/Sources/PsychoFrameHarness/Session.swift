@@ -1,3 +1,4 @@
+import CoreMedia
 import PsychoFrame
 import SwiftUI
 
@@ -17,13 +18,22 @@ final class Session {
     var testing = false
     var burstPeak: Float?
     let mock: Bool
+    @ObservationIgnored private var transportTask: Task<Void, Never>?
+
+    static func interactiveConfiguration(
+        decoder: DecoderPolicy = .automatic,
+        burst: Bool = false
+    ) -> PsychoFrameConfiguration {
+        .harness(decoder: decoder, audio: true, burst: burst)
+    }
 
     init(mock: Bool = false, inspecting: Bool = false) {
         self.mock = mock
-        player = PsychoFrameController(configuration: .harness(
-            decoder: inspecting ? .forceSoftwareRaw : .automatic,
-            audio: !mock && ProcessInfo.processInfo.environment["REEL_ALLOW_AUDIO"] == "1"
-        ))
+        let decoder: DecoderPolicy = inspecting ? .forceSoftwareRaw : .automatic
+        let config: PsychoFrameConfiguration = mock
+            ? .harness(decoder: decoder, audio: false)
+            : Self.interactiveConfiguration(decoder: decoder)
+        player = PsychoFrameController(configuration: config)
         if inspecting {
             player.viewportDisplayPolicy = .init(cropMode: .rawCoded, aspectMode: .storagePAR, scalingFilter: .nearest)
             player.viewportTransform = .init(zoom: 2)
@@ -43,11 +53,77 @@ final class Session {
 
     func perform(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy, !testing else { return }
+        transportTask?.cancel()
+        transportTask = nil
         busy = true
         Task {
             defer { busy = false }
             do { try await action() } catch { self.error = String(describing: error) }
         }
+    }
+
+    private func runTransport(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !mock, loaded, !busy, !testing else { return }
+        transportTask?.cancel()
+        transportTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await action()
+            } catch is CancellationError {
+                // Superseded by a newer transport action.
+            } catch {
+                self.error = String(describing: error)
+            }
+        }
+    }
+
+    func togglePlayPause() {
+        runTransport {
+            if self.player.playbackState == .playing {
+                await self.player.pause()
+            } else {
+                await self.player.play()
+            }
+        }
+    }
+
+    func stepFrames(_ delta: Int) {
+        runTransport {
+            _ = try await self.player.stepFrame(by: delta)
+        }
+    }
+
+    func jumpSeconds(_ delta: Double) {
+        runTransport {
+            try await self.player.seek(bySeconds: delta, exact: true)
+        }
+    }
+
+    func jumpKeyframe(_ direction: KeyframeSearchDirection) {
+        runTransport {
+            try await self.player.seekToKeyframe(direction: direction)
+        }
+    }
+
+    func setPlaybackRate(_ rate: Double) {
+        guard !mock, loaded, !busy, !testing else { return }
+        Task { [weak self] in
+            await self?.player.setRate(rate)
+        }
+    }
+
+    func scrub(toSeconds seconds: Double) {
+        guard !mock, loaded, !busy, !testing else { return }
+        transportTask?.cancel()
+        transportTask = nil
+        player.seekCoalesced(to: CMTime(seconds: seconds, preferredTimescale: 1_000_000), exact: false)
+    }
+
+    func commitSeek(toSeconds seconds: Double) {
+        guard !mock, loaded, !busy, !testing else { return }
+        transportTask?.cancel()
+        transportTask = nil
+        player.seekCoalesced(to: CMTime(seconds: seconds, preferredTimescale: 1_000_000), exact: true)
     }
 
     func choose(audio: Bool = false) {
@@ -92,6 +168,8 @@ final class Session {
         ))
         next.viewportDisplayPolicy = previous.viewportDisplayPolicy
         next.viewportTransform = previous.viewportTransform
+        next.volume = previous.volume
+        next.isMuted = previous.isMuted
         do {
             if let media {
                 try await next.load(media)
@@ -134,6 +212,8 @@ final class Session {
 
     func runTests() {
         guard !testing else { return }
+        transportTask?.cancel()
+        transportTask = nil
         testing = true
         testStatus = "Generating media..."
         Task {

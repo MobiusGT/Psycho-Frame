@@ -98,7 +98,7 @@ extension PsychoFrameController {
 
     func emitStepBurst() async throws {
         guard let audio = activeAudio, let raw = activeFrameRawPTS, let engine,
-              playbackState == .paused, !configuration.slowMotionAudioPolicy.mutes(at: rate),
+              playbackState == .paused, !effectiveEngineMuted,
               configuration.audioOutputEnabled || burstHandler != nil else { return }
         let pts = RationalTime(rawPTS: raw, startPTS: streamStartPTS, timebase: streamTimebase)
         let duration = configuration.frameStepAudioBurstDuration
@@ -107,9 +107,9 @@ extension PsychoFrameController {
         guard let burst = try await PsychoFrameTools.withReader(audio.source, { reader in
             try AudioReader(reader, audio.index).burst(pts: pts, offset: offset, duration: duration)
         }), revision == audioRevision, self.engine === engine, raw == activeFrameRawPTS, playbackState == .paused else { return }
-        if configuration.audioOutputEnabled {
+        if configuration.audioOutputEnabled, !effectiveEngineMuted {
             if burstPlayer == nil { burstPlayer = BurstPlayer() }
-            burstPlayer?.play(burst)
+            burstPlayer?.play(burst, volume: volume)
         }
         burstHandler?(burst)
     }
