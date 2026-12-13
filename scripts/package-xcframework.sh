@@ -85,6 +85,9 @@ for component in libass dav1d harfbuzz fribidi; do
 done
 if [ "$is_gpl" = 1 ]; then
   cp "$BUILD/ffmpeg/COPYING.GPLv3" "$BUILD/ffmpeg/COPYING.GPLv2" "$licenses/"
+  for component in libdvdread libdvdnav; do
+    cp "$BUILD/$component/COPYING" "$licenses/$component.txt"
+  done
 fi
 
 zip="$NAME-$flavor.xcframework.zip"

@@ -210,6 +210,9 @@ public struct TappedVideoFrame: Sendable {
         }
         if let transfer = color.cvTransferAttachment {
             CVBufferSetAttachment(target, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate)
+            if let name = color.transferFunction, let gamma = ColorOverride.Transfer(rawValue: name)?.gammaLevel {
+                CVBufferSetAttachment(target, kCVImageBufferGammaLevelKey, gamma as CFNumber, .shouldPropagate)
+            }
         }
     }
 

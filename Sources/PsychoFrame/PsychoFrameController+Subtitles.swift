@@ -102,16 +102,18 @@ extension PsychoFrameController {
     /// PGS/VobSub/DVB), or passes `nil` to deselect embedded subtitles without disturbing live
     /// in-memory `.ass` overrides.
     public func selectSubtitleTrack(_ trackID: StreamID?) async throws {
-        guard engine != nil, opening == nil, let info = mediaInfo else { throw EngineError.notOpen }
-        subtitleRevision &+= 1
-        let revision = subtitleRevision
+        guard let player = engine, opening == nil, let info = mediaInfo else { throw EngineError.notOpen }
+        // Layout and live ASS edits invalidate renders, but do not supersede a track load.
+        subtitleSelectionRevision &+= 1
+        let revision = subtitleSelectionRevision
 
         guard let trackID else {
+            subtitleRevision &+= 1
             selectedSubtitleTrackID = nil
             tracks?.selectedSubtitle = .off
             if let subEngine = subtitleEngine {
                 try? await subEngine.setEmbeddedTrack(nil)
-                guard revision == subtitleRevision else { return }
+                guard engine === player, revision == subtitleSelectionRevision else { return }
                 await refreshActiveSubtitles()
                 updateSubtitlePlaybackLoop()
             }
@@ -138,14 +140,14 @@ extension PsychoFrameController {
             dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
         )
         try Task.checkCancellation()
-        guard revision == subtitleRevision, (activeSource ?? mediaInfo.map { .file($0.url) }) == currentSource else {
-            throw CancellationError()
-        }
-
+        guard engine === player, revision == subtitleSelectionRevision else { throw CancellationError() }
         let subEngine = try await ensureSubtitleEngine()
+        try Task.checkCancellation()
+        guard engine === player, revision == subtitleSelectionRevision else { throw CancellationError() }
         try await subEngine.setEmbeddedTrack(payload)
-        guard revision == subtitleRevision else { throw CancellationError() }
+        guard engine === player, revision == subtitleSelectionRevision else { throw CancellationError() }
 
+        subtitleRevision &+= 1
         selectedSubtitleTrackID = trackID
         tracks?.selectedSubtitle = .embedded(streamIndex: trackID)
         await refreshActiveSubtitles()

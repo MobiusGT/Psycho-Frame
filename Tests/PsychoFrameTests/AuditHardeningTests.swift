@@ -562,6 +562,117 @@ import Testing
         await controller.teardown()
     }
 
+    // MARK: - Frame window, subtitle and DVD export regressions
+
+    @Test @MainActor func unindexedSteppingReachesLastFrameDespiteReadAhead() async throws {
+        let fixtures = try Fixtures()
+        defer { withExtendedLifetime(fixtures) {} }
+        let url = try await fixtures.make("read-ahead.mkv", [
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=0.4",
+            "-c:v", "libx264", "-bf", "0", "-g", "10"
+        ])
+        let player = PsychoFrameController(configuration: .init(
+            enabledCapabilities: [.gopRingBuffer], decoderPolicy: .forceSoftwareRaw,
+            audioOutputEnabled: false, gopRingBufferMaxFrames: 5
+        ))
+        try await player.open(.file(url))
+        var stamps: [Int64] = []
+        for _ in 0..<10 {
+            let frame = try #require(try await player.stepFrame(by: 1))
+            stamps.append(frame.pts.rawPTS)
+        }
+        #expect(stamps == [40, 80, 120, 160, 200, 240, 280, 320, 360, 360])
+        await player.close()
+    }
+
+    @Test @MainActor func oversizedFilmstripStaysCenteredWithinFrameCap() async throws {
+        let fixtures = try Fixtures()
+        defer { withExtendedLifetime(fixtures) {} }
+        let url = try await fixtures.make("filmstrip.mkv", [
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=1",
+            "-c:v", "libx264", "-bf", "0", "-g", "10"
+        ])
+        let player = PsychoFrameController(configuration: .init(
+            enabledCapabilities: [.gopRingBuffer, .packetIndex], decoderPolicy: .forceSoftwareRaw,
+            audioOutputEnabled: false, gopRingBufferMaxFrames: 5
+        ))
+        try await player.open(.file(url))
+        let index = try #require(player.packetIndex)
+        let anchor = index.rationalTime(for: index.entries[12])
+        let strip = await player.bufferedFrames(around: anchor, radius: .max)
+        #expect(strip.map(\.pts.rawPTS) == index.entries[10...14].map(\.pts))
+        let next = index.rationalTime(for: index.entries[13])
+        let shifted = await player.bufferedFrames(around: next, radius: 20)
+        #expect(shifted.map(\.pts.rawPTS) == index.entries[11...15].map(\.pts))
+        _ = try await player.stepFrame(by: 1)
+        let last = try #require(try await player.stepFrame(by: .max))
+        #expect(last.pts.rawPTS == index.entries.last?.pts)
+        #expect(PsychoFrameConfiguration(gopRingBufferMaxFrames: .max).gopRingBufferMaxFrames <= Int.max - 12)
+        await player.close()
+    }
+
+    @Test @MainActor func viewportRefreshDoesNotCancelEmbeddedSelection() async throws {
+        let fixtures = try Fixtures()
+        defer { withExtendedLifetime(fixtures) {} }
+        let url = try await fixtures.tracks()
+        let controller = PsychoFrameController(configuration: .init(
+            enabledCapabilities: [.liveASSOverride], audioOutputEnabled: false
+        ))
+        try await controller.open(.file(url))
+        _ = try await controller.ensureSubtitleEngine()
+        let selection = Task.immediate { try await controller.selectSubtitleTrack(3) }
+        controller.updateViewportContainerSize(CGSize(width: 640, height: 360))
+        try await selection.value
+        #expect(controller.selectedSubtitleTrackID == 3)
+        #expect(await controller.currentSubtitleBitmap() != nil)
+        await controller.teardown()
+    }
+
+    @Test func cachedSubtitleReflectsCurrentDynamicRange() async throws {
+        let engine = try PsychoFrameSubtitleEngine()
+        try await engine.setLiveASSOverride(Self.simpleASS(text: "Visible", playRes: (320, 180)), slot: .primary)
+        let geometry = SubtitleRenderGeometry.exactFrame(width: 320, height: 180)
+        let sdr = await engine.renderFrame(atMs: 100, geometry: geometry, isVideoHDR: false, includeBoundingRects: false)
+        let hdr = await engine.renderFrame(atMs: 100, geometry: geometry, isVideoHDR: true, includeBoundingRects: false)
+        #expect(!sdr.dynamicRangePolicy.isVideoHDR)
+        #expect(hdr.dynamicRangePolicy.isVideoHDR)
+    }
+
+    @Test func failedReloadPreservesLiveTrackAndBounds() async throws {
+        let engine = try PsychoFrameSubtitleEngine()
+        try await engine.setLiveASSOverride(Self.simpleASS(text: "Visible", playRes: (320, 180)), slot: .primary)
+        let geometry = SubtitleRenderGeometry.exactFrame(width: 320, height: 180)
+        let before = await engine.renderFrame(atMs: 100, geometry: geometry, isVideoHDR: false, includeBoundingRects: true)
+        try #require(!before.rects.isEmpty)
+        await #expect(throws: SubtitleError.self) {
+            try await engine.setLiveASSOverride("invalid script", slot: .primary)
+        }
+        let after = await engine.renderFrame(atMs: 200, geometry: geometry, isVideoHDR: false, includeBoundingRects: true)
+        #expect(after.bitmap?.rect == before.bitmap?.rect)
+        #expect(after.rects == before.rects)
+        #expect(await engine.diagnostics().liveParseCount == 1)
+    }
+
+    @Test func exportRejectsIncompleteDVDChapterIndex() async throws {
+        let fixture = try await SyntheticDVDFixture()
+        // Route chapter 2 to PGC 2, program 1. FFmpeg stops when it leaves the initial PGC.
+        let ifo = fixture.videoTSURL.appending(path: "VTS_01_0.IFO")
+        var data = try Data(contentsOf: ifo)
+        let secondChapter = 2_048 + 8 + 2 * 4 + 4
+        try #require(Array(data[secondChapter..<(secondChapter + 4)]) == [0, 1, 0, 2])
+        data.replaceSubrange(secondChapter..<(secondChapter + 4), with: [0, 2, 0, 1])
+        // The first PGC follows the two search pointers and now contains one program.
+        let programCount = 2 * 2_048 + 8 + 2 * 8 + 2
+        try #require(data[programCount] == 2)
+        data[programCount] = 1
+        try data.write(to: ifo)
+        let destination = fixture.rootDirectory.appending(path: "partial.mkv")
+        await #expect(throws: PsychoFrameError.self) {
+            try await PsychoFrameTools.exportDVDTitleLossless(from: fixture.discRootURL, titleIndex: 1, to: destination)
+        }
+        #expect(!FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)))
+    }
+
     // MARK: - Helpers
 
     @MainActor

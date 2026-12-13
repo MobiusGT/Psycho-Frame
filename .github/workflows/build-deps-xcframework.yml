@@ -63,9 +63,9 @@ jobs:
           name: PsychoFrameDeps-${{ inputs.flavor }}
           if-no-files-found: error
           path: |
-            vendor/Package.swift
             vendor/PsychoFrameDeps-${{ inputs.flavor }}.xcframework.zip
             vendor/PsychoFrameDeps-${{ inputs.flavor }}.xcframework.zip.sha256
+            ${{ inputs.release_tag != '' && 'vendor/Package.swift' || '' }}
 
   release:
     if: inputs.release_tag != ''

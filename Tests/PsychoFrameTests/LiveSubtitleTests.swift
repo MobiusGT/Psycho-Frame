@@ -4,7 +4,7 @@ import Foundation
 import QuartzCore
 @testable import PsychoFrame
 import ReelCore
-import ReelEngine
+@testable import ReelEngine
 import Testing
 
 @Suite @MainActor struct LiveSubtitleTests {
@@ -408,6 +408,36 @@ import Testing
         }
 
         await controller.close()
+    }
+
+    @Test func backgroundExactLandingReleasesPGSHold() async throws {
+        let fixtures = try Fixtures()
+        defer { withExtendedLifetime(fixtures) {} }
+        let pgs = fixtures.directory.appending(path: "scrub.sup")
+        try await Self.writeSyntheticPGS(to: pgs, canvasWidth: 320, canvasHeight: 180, box: .init(x: 80, y: 120, width: 160, height: 30))
+        let url = try await fixtures.make("scrub.mkv", [
+            "-f", "lavfi", "-i", "color=c=black:s=320x180:r=24:d=2", "-i", pgs.path(percentEncoded: false),
+            "-map", "0:v", "-map", "1:s", "-c:v", "ffv1", "-c:s", "copy"
+        ])
+        let engine = PlaybackEngine(configuration: .init(
+            audioMode: .headless, preventsDisplaySleep: false, backgroundExactDelay: .milliseconds(10),
+            discoversExternalSubtitles: false, prefetchesSubtitles: false
+        ))
+        _ = try await engine.open(url)
+        await engine.selectSubtitle(.embedded(streamIndex: 1))
+        let target = MediaTime.milliseconds(500)
+        let scrub = try #require(await engine.seekAndWait(.scrub(target)))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            if let report = await engine.lastReport, report.generation > scrub.generation,
+               report.kind == .exact, !engine.subtitlePresenter.settingsSnapshot.holding { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await engine.lastReport?.kind == .exact)
+        #expect(!engine.subtitlePresenter.settingsSnapshot.holding)
+        _ = await engine.seekAndWait(.exact(target))
+        #expect(!engine.subtitlePresenter.settingsSnapshot.holding)
+        await engine.close()
     }
 
     // MARK: - 5. Independent Visibility (Embedded Text + PGS Bitmap vs. Live Override)

@@ -223,6 +223,13 @@ import Testing
         #expect(rightLimited.r <= 2 && rightLimited.g <= 2 && rightLimited.b <= 2, "Expected near-black in limited range, got \(rightLimited)")
         #expect(rightFull.r >= 13 && rightFull.r <= 19, "Expected lifted Y=16 gray in full range, got \(rightFull)")
 
+        controller.colorOverride = ColorOverride(transfer: .gamma22)
+        let gammaFrame = try #require(await controller.currentFrameSnapshot())
+        let gammaBuffer = try gammaFrame.makeBGRA()
+        let gamma = CVBufferCopyAttachment(gammaBuffer, kCVImageBufferGammaLevelKey, nil) as? NSNumber
+        let level = try #require(gamma?.doubleValue)
+        #expect(abs(level - 2.2) < 0.000_001)
+
         // Deterministic luma checksum repeatability (and independence from color override).
         let checksumA = snap709Limited.lumaChecksum()
         let checksumB = snap601Limited.lumaChecksum()

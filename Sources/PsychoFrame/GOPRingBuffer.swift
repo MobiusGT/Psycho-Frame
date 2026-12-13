@@ -172,7 +172,7 @@ final class GOPRingBuffer: @unchecked Sendable {
                 return .miss
             }
             if delta == 0 { return .hit(s.entries[idx]) }
-            let target = idx + delta
+            let target = Int(clamping: Int128(idx) + Int128(delta))
             if s.entries.indices.contains(target) {
                 return .hit(s.entries[target])
             }
@@ -189,21 +189,16 @@ final class GOPRingBuffer: @unchecked Sendable {
     /// Returns buffered frames within `[-radius ... +radius]` around `anchorRawPTS`, plus whether
     /// the full requested neighborhood is satisfied without needing a refill.
     func neighborhood(aroundRawPTS anchorRawPTS: Int64, radius: Int, tolerance: Int64 = 1) -> (entries: [Entry], complete: Bool) {
-        let clampedRadius = max(0, radius)
+        let clampedRadius = min(max(0, radius), maxFrames - 1)
         return state.withLock { s in
             guard let center = indexMatching(rawPTS: anchorRawPTS, in: s.entries, tolerance: tolerance) else {
                 return ([], false)
             }
-            let wantedLow = center - clampedRadius
-            let wantedHigh = center + clampedRadius
-            let haveLeft = wantedLow >= 0 || s.coversStartOfStream
-            let haveRight = wantedHigh < s.entries.count || s.coversEndOfStream
-            let low = max(0, wantedLow)
-            let high = min(s.entries.count - 1, wantedHigh)
-            let slice = Array(s.entries[low...high])
-            let maxPossible = min(maxFrames, 2 * clampedRadius + 1)
-            let complete = (haveLeft && haveRight) || slice.count >= maxPossible
-            return (slice, complete)
+            let left = min(center, clampedRadius)
+            let right = min(s.entries.count - 1 - center, clampedRadius)
+            let haveLeft = left >= min(clampedRadius, (maxFrames - 1) / 2) || s.coversStartOfStream
+            let haveRight = right >= min(clampedRadius, maxFrames / 2) || s.coversEndOfStream
+            return (Array(s.entries[(center - left)...(center + right)]), haveLeft && haveRight)
         }
     }
 
@@ -484,7 +479,8 @@ enum GOPWindowDecoder {
                         let pts = packet.rawPTS ?? packet.rawDTS ?? request.windowStartPTS
                         if pts > request.windowEndPTS { pastEnd += 1 }
                     case .endOfStream:
-                        reachedEnd = true
+                        // Reorder lookahead can reach EOF beyond the last requested frame.
+                        reachedEnd = pastEnd == 0
                         pastEnd = reorderTail + 1
                     case .needMore, .invalidated:
                         packets.removeAll()
@@ -524,7 +520,7 @@ enum GOPWindowDecoder {
         while pastEnd <= reorderTail {
             try Task.checkCancellation()
             guard let packet = try source.readPacket() else {
-                reachedEnd = true
+                reachedEnd = pastEnd == 0
                 break
             }
             guard packet.streamIndex == request.videoStreamIndex else { continue }

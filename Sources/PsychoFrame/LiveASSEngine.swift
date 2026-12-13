@@ -360,7 +360,6 @@ actor PsychoFrameSubtitleEngine {
     private struct SingleTrackCache {
         let trackAddress: Int
         let config: AppliedRendererConfig
-        let sRGBScale: Double
         let includesRects: Bool
         let output: RenderedSubtitleOutput
     }
@@ -406,15 +405,15 @@ actor PsychoFrameSubtitleEngine {
     // MARK: - Live Dual-Slot ASS Overrides
 
     func setLiveASSOverride(_ script: String?, slot: LiveASSSlot) throws {
+        let parsed = try script.map(context.parseMemoryScript)
         if let existing = context.liveTracks.removeValue(forKey: slot) {
             ass_free_track(existing)
         }
-        guard let script else {
+        guard let script, let parsed else {
             liveScripts.removeValue(forKey: slot)
             invalidateRenderCache()
             return
         }
-        let parsed = try context.parseMemoryScript(script)
         context.liveTracks[slot] = parsed
         liveScripts[slot] = script
         liveParseCount += 1
@@ -815,7 +814,7 @@ actor PsychoFrameSubtitleEngine {
            let cached = singleTrackCache,
            cached.trackAddress == trackAddress,
            cached.config == currentConfig,
-           cached.sRGBScale == sRGBScale,
+           cached.output.dynamicRangePolicy == policy,
            cached.includesRects == includeBoundingRects {
             return cached.output
         }
@@ -842,7 +841,6 @@ actor PsychoFrameSubtitleEngine {
             singleTrackCache = SingleTrackCache(
                 trackAddress: trackAddress,
                 config: currentConfig,
-                sRGBScale: sRGBScale,
                 includesRects: includeBoundingRects,
                 output: output
             )

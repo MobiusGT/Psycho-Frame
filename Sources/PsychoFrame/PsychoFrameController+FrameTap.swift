@@ -54,7 +54,7 @@ extension PsychoFrameController {
         // Zero-cost disabled fallback: seek approximately and return nil.
         guard configuration.ringBufferEnabled, let ringBuffer else {
             if let packetIndex, let currentIdx = currentFrameIndex {
-                let targetIdx = max(0, min(packetIndex.count - 1, currentIdx + delta))
+                let targetIdx = max(0, min(packetIndex.count - 1, Int(clamping: Int128(currentIdx) + Int128(delta))))
                 let targetTime = packetIndex.rationalTime(for: packetIndex.entries[targetIdx]).cmTime
                 try await seek(targetTime)
             } else if delta != 0 {
@@ -116,7 +116,7 @@ extension PsychoFrameController {
     /// Returns `[]` when neither `.gopRingBuffer` nor `.zeroCopyYCbCrFrameTap` is enabled.
     public func bufferedFrames(around pts: RationalTime? = nil, radius: Int) async -> [TappedVideoFrame] {
         guard configuration.ringBufferEnabled, let ringBuffer, let engine, opening == nil else { return [] }
-        let clampedRadius = max(0, radius)
+        let clampedRadius = min(max(0, radius), ringBuffer.maxFrames - 1)
         guard let anchorRaw = pts?.rawPTS ?? resolvedCurrentRawPTS() else { return [] }
 
         let cached = ringBuffer.neighborhood(aroundRawPTS: anchorRaw, radius: clampedRadius)
@@ -196,6 +196,10 @@ extension PsychoFrameController {
         return max(1, Int64(streamTimebase.den) / max(1, 30 * Int64(streamTimebase.num)))
     }
 
+    private func offsetPTS(_ pts: Int64, by frames: Int, ticks: Int64) -> Int64 {
+        max(streamStartPTS, Int64(clamping: Int128(pts) + Int128(frames) * Int128(ticks)))
+    }
+
     private func refillRingBufferForStep(
         fromRawPTS currentRaw: Int64,
         delta: Int,
@@ -204,11 +208,10 @@ extension PsychoFrameController {
     ) async throws -> Int64 {
         if let packetIndex, !packetIndex.isEmpty {
             let currentIdx = packetIndex.nearestFrame(toPTS: currentRaw)?.frameIndex ?? 0
-            let targetIdx = max(0, min(packetIndex.count - 1, currentIdx + delta))
+            let targetIdx = max(0, min(packetIndex.count - 1, Int(clamping: Int128(currentIdx) + Int128(delta))))
             let targetPTS = packetIndex.entries[targetIdx].pts
             try await refillRingBufferIndexed(
                 targetIndex: targetIdx,
-                minRadius: 0,
                 packetIndex: packetIndex,
                 engine: engine,
                 ringBuffer: ringBuffer
@@ -218,11 +221,11 @@ extension PsychoFrameController {
 
         // Unindexed refill: decode a contiguous window spanning both current and estimated target.
         let frameTicks = estimatedFrameTicks()
-        let estimatedTarget = max(streamStartPTS, currentRaw + Int64(delta) * frameTicks)
+        let estimatedTarget = offsetPTS(currentRaw, by: delta, ticks: frameTicks)
         let half = max(2, (ringBuffer.maxFrames - 1) / 2)
-        var winStart = max(streamStartPTS, estimatedTarget - Int64(half) * frameTicks)
-        var winEnd = estimatedTarget + Int64(max(2, ringBuffer.maxFrames - 1 - half)) * frameTicks
-        if abs(delta) <= ringBuffer.maxFrames {
+        var winStart = offsetPTS(estimatedTarget, by: -half, ticks: frameTicks)
+        var winEnd = offsetPTS(estimatedTarget, by: max(2, ringBuffer.maxFrames - 1 - half), ticks: frameTicks)
+        if delta.magnitude <= ringBuffer.maxFrames {
             winStart = min(winStart, currentRaw)
             winEnd = max(winEnd, currentRaw)
         }
@@ -235,7 +238,7 @@ extension PsychoFrameController {
         )
         let resolvedTargetPTS: Int64
         if let currIdx = decoded.entries.firstIndex(where: { abs($0.pts.rawPTS - currentRaw) <= max(1, frameTicks / 2) }) {
-            let targetIdx = max(0, min(decoded.entries.count - 1, currIdx + delta))
+            let targetIdx = max(0, min(decoded.entries.count - 1, Int(clamping: Int128(currIdx) + Int128(delta))))
             resolvedTargetPTS = decoded.entries[targetIdx].pts.rawPTS
         } else if let closest = decoded.entries.min(by: { abs($0.pts.rawPTS - estimatedTarget) < abs($1.pts.rawPTS - estimatedTarget) }) {
             resolvedTargetPTS = closest.pts.rawPTS
@@ -264,7 +267,6 @@ extension PsychoFrameController {
             let centerIdx = packetIndex.nearestFrame(toPTS: anchorRawPTS)?.frameIndex ?? 0
             try await refillRingBufferIndexed(
                 targetIndex: centerIdx,
-                minRadius: minRadius,
                 packetIndex: packetIndex,
                 engine: engine,
                 ringBuffer: ringBuffer
@@ -273,9 +275,9 @@ extension PsychoFrameController {
         }
 
         let frameTicks = estimatedFrameTicks()
-        let span = max(minRadius + 2, (ringBuffer.maxFrames - 1) / 2)
-        let winStart = max(streamStartPTS, anchorRawPTS - Int64(span) * frameTicks)
-        let winEnd = anchorRawPTS + Int64(span) * frameTicks
+        let span = max(min(minRadius, ringBuffer.maxFrames / 2) + 2, (ringBuffer.maxFrames - 1) / 2)
+        let winStart = offsetPTS(anchorRawPTS, by: -span, ticks: frameTicks)
+        let winEnd = offsetPTS(anchorRawPTS, by: span, ticks: frameTicks)
         let decoded = try await decodeWindow(
             windowStartPTS: winStart,
             windowEndPTS: winEnd,
@@ -297,14 +299,12 @@ extension PsychoFrameController {
 
     private func refillRingBufferIndexed(
         targetIndex: Int,
-        minRadius: Int,
         packetIndex: VideoPacketIndex,
         engine: PlaybackEngine,
         ringBuffer: GOPRingBuffer
     ) async throws {
-        let capacity = max(1, max(ringBuffer.maxFrames, 2 * minRadius + 1))
-        let windowSpan = min(packetIndex.count, min(ringBuffer.maxFrames, capacity))
-        let half = max(minRadius, (windowSpan - 1) / 2)
+        let windowSpan = min(packetIndex.count, ringBuffer.maxFrames)
+        let half = (windowSpan - 1) / 2
         var startIdx = max(0, targetIndex - half)
         let endIdx = min(packetIndex.count - 1, startIdx + windowSpan - 1)
         startIdx = max(0, endIdx - windowSpan + 1)

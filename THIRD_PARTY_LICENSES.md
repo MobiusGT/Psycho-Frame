@@ -1,27 +1,31 @@
 # PsychoFrameDeps third-party licenses
 
-The default `gpl` static bundle is GPL-3.0-or-later. FFmpeg enables GPL and
-version 3 code and links both VideoLAN DVD libraries. The `lgpl` build uses
-LGPL-2.1-or-later FFmpeg and omits the DVD libraries and DVD-Video demuxer.
-The MPEG-2 and DVD subtitle decoders remain available in both builds.
+[scripts/deps.sh](https://github.com/MobiusGT/Psycho-Frame/blob/main/scripts/deps.sh)
+pins the source archives below. The effective license of the default **gpl**
+bundle is **GPL-3.0-or-later**. FFmpeg enables `--enable-gpl --enable-version3`,
+links libdvdread and libdvdnav, and includes the DVD-Video demuxer. The optional
+**lgpl** bundle is **LGPL-2.1-or-later** and omits those libraries and that
+demuxer. Both builds retain MPEG-2 video and DVD subtitle decoding.
 
-| Static library | Pinned version | License | Flavors |
+| Static dependency (source archive) | Pinned version | License | Bundled notice in `Licenses/` |
 | --- | --- | --- | --- |
-| [FFmpeg](https://ffmpeg.org/legal.html) libavcodec, libavformat, libavutil, libswresample, libswscale | 9.1 | GPL-3.0-or-later or LGPL-2.1-or-later as configured above | Both |
-| [dav1d](https://code.videolan.org/videolan/dav1d) | 1.5.4 | BSD-2-Clause | Both |
-| [libass](https://github.com/libass/libass) | 0.17.5 | ISC | Both |
-| [HarfBuzz](https://github.com/harfbuzz/harfbuzz) | 15.0.0 | Old MIT (MIT-style) | Both |
-| [FreeType](https://freetype.org/license.html) | 2.15.0 | FreeType Project License (FTL) selected from FTL or GPL-2.0-or-later | Both |
-| [FriBidi](https://github.com/fribidi/fribidi) | 1.0.17 | LGPL-2.1-or-later | Both |
-| [libdvdread](https://code.videolan.org/videolan/libdvdread) | 7.1.1 | GPL-2.0-or-later | GPL only |
-| [libdvdnav](https://code.videolan.org/videolan/libdvdnav) | 7.0.0 | GPL-2.0-or-later | GPL only |
+| [FFmpeg](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) (libavformat, libavcodec, libavutil, libswscale, libswresample) | 9.1 | GPL-3.0-or-later or LGPL-2.1-or-later by flavor | `COPYING.LGPLv2.1`, plus `COPYING.GPLv2` and `COPYING.GPLv3` for gpl |
+| [dav1d](https://code.videolan.org/videolan/dav1d/-/archive/1.5.4/dav1d-1.5.4.tar.bz2) | 1.5.4 | BSD-2-Clause | `dav1d.txt` |
+| [libass](https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz) | 0.17.5 | ISC | `libass.txt` |
+| [FreeType](https://github.com/freetype/freetype/archive/refs/tags/VER-2-15-0.tar.gz) | 2.15.0 | FreeType Project License (FTL option) | `FTL.TXT` |
+| [FriBidi](https://github.com/fribidi/fribidi/releases/download/v1.0.17/fribidi-1.0.17.tar.xz) | 1.0.17 | LGPL-2.1-or-later | `fribidi.txt` |
+| [HarfBuzz](https://github.com/harfbuzz/harfbuzz/releases/download/15.0.0/harfbuzz-15.0.0.tar.xz) | 15.0.0 | Old MIT | `harfbuzz.txt` |
+| [libdvdread](https://download.videolan.org/pub/videolan/libdvdread/7.1.1/libdvdread-7.1.1.tar.xz) (gpl only) | 7.1.1 | GPL-2.0-or-later | `libdvdread.txt` |
+| [libdvdnav](https://download.videolan.org/pub/videolan/libdvdnav/7.0.0/libdvdnav-7.0.0.tar.xz) (gpl only) | 7.0.0 | GPL-2.0-or-later | `libdvdnav.txt` |
 
 Portions of this software are copyright © 2026 The FreeType Project
 (https://freetype.org). All rights reserved. This software is based in part
 on the work of the Independent JPEG Group.
 
 The archive also contains Reel's MIT-licensed C bridge from this checkout.
-The XCFramework's `Licenses` directory includes the license texts and notices.
+The XCFramework's `Licenses` directory includes `LICENSE` for the bridge,
+this inventory and the notices above. Each component's `.txt` file is a
+copy of its upstream `COPYING` file.
 Apple frameworks, zlib, bzip2, iconv and libc++ are system dependencies.
 libdvdread may load a user-installed libdvdcss at runtime. The bundle contains
 no libdvdcss code or headers.

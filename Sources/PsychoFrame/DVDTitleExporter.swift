@@ -109,6 +109,13 @@ enum DVDTitleExporter {
             throw EngineError.noPlayableStream
         }
 
+        // dvdvideo stops at a program chain change. Do not publish a partial title
+        // with chapter markers synthesized from the full catalog.
+        let requestedChapters = chapterRange?.count ?? spec.titleInfo.chapters.count
+        if requestedChapters > 1, Int(input.pointee.nb_chapters) < requestedChapters {
+            throw PsychoFrameError.dvdReadFailed("Only \(input.pointee.nb_chapters) of \(requestedChapters) DVD chapters were indexed.")
+        }
+
         var output: UnsafeMutablePointer<AVFormatContext>?
         let path = stageURL.path(percentEncoded: false)
         try FFmpegError.check(

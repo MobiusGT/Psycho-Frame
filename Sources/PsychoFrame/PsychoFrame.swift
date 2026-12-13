@@ -135,7 +135,8 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         self.slowMotionAudioPolicy = slowMotionAudioPolicy
         self.integratesWithSystemMediaControls = integratesWithSystemMediaControls
         self.allowsPictureInPicture = allowsPictureInPicture
-        self.gopRingBufferMaxFrames = max(1, gopRingBufferMaxFrames)
+        // Both software decode pools add 12 buffers of headroom to the frame cap.
+        self.gopRingBufferMaxFrames = min(Int.max - 12, max(1, gopRingBufferMaxFrames))
         self.gopRingBufferMaxBytes = max(0, gopRingBufferMaxBytes)
         self.viewportDisplayPolicy = viewportDisplayPolicy
         self.deinterlaceMode = raw ? .off : deinterlaceMode

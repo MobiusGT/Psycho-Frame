@@ -1230,7 +1230,7 @@ public actor PlaybackEngine: PlayerEngine {
         guard seconds.isFinite, session != nil else { return }
         session?.tracks.subtitleDelay = seconds
         subtitlePresenter.update { $0.delay = .seconds(seconds) }
-        backfillBitmapSubtitles(around: currentTime)
+        backfillBitmapSubtitles(around: currentTime, releaseHoldOnCompletion: subtitlePresenter.settingsSnapshot.holding)
         emitTracks()
     }
 
@@ -1440,7 +1440,7 @@ public actor PlaybackEngine: PlayerEngine {
     /// PGS and DVD tracks are not prefetched: after a seek the display set showing at the target
     /// is found by reading back up to 10 s on a private demuxer (section 8.1).
     @discardableResult
-    private func backfillBitmapSubtitles(around time: MediaTime, releaseHoldOnCompletion: Bool = false) -> Bool {
+    private func backfillBitmapSubtitles(around time: MediaTime, releaseHoldOnCompletion: Bool) -> Bool {
         guard let current = session, case .embedded(let index)? = current.tracks.selectedSubtitle.trackID,
               current.tracks.selectedSubtitleTrack?.format.isBitmap == true else { return false }
         let subtitleTime = max(time - .seconds(current.tracks.subtitleDelay), .zero)
@@ -1475,11 +1475,12 @@ public actor PlaybackEngine: PlayerEngine {
         generation targetGeneration: UInt64,
         releaseHold: Bool
     ) {
-        guard targetGeneration == generation,
+        guard !Task.isCancelled, targetGeneration == generation,
               session?.tracks.selectedSubtitle.trackID == track else { return }
         bitmapBackfilled = range
         subtitlePresenter.insert(sets)
-        if releaseHold, state != .seeking {
+        // A landed exact seek can remain in .seeking during a drag or while audio primes.
+        if releaseHold, state != .seeking || shared.run.withLock({ $0?.request.isExact == true && $0?.targetLandedNanos != nil }) {
             subtitlePresenter.update { settings in
                 settings.holding = false
                 settings.scrubTime = nil

@@ -87,6 +87,7 @@ public final class PsychoFrameController {
     @ObservationIgnored var subtitleRefreshTask: Task<Void, Never>?
     @ObservationIgnored var subtitlePlaybackTask: Task<Void, Never>?
     @ObservationIgnored var subtitlePlaybackLoopID: UInt64 = 0
+    @ObservationIgnored var subtitleSelectionRevision: UInt64 = 0
     @ObservationIgnored var subtitleRevision: UInt64 = 0
     @ObservationIgnored var subtitleRenderGeneration: UInt64 = 0
     @ObservationIgnored var subtitleCompletedGeneration: UInt64 = 0
