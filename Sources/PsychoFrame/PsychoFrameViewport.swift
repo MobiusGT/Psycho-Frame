@@ -90,6 +90,10 @@ final class ViewportHostView: NSView {
         defer { CATransaction.commit() }
         display.preferredDynamicRange = .high
         display.preventsDisplaySleepDuringVideoPlayback = false
+        // Cancel the container's geometry flip on the video layer so `display.contentsAreFlipped()`
+        // stays false; otherwise macOS AVSampleBufferDisplayLayer inverts asymmetric vertical
+        // CleanAperture offsets. Video orientation and rotations are unaffected.
+        display.isGeometryFlipped = true
         layer?.addSublayer(display)
         layer?.addSublayer(subtitles)
         subtitles.frame = .zero
@@ -113,6 +117,7 @@ final class ViewportHostView: NSView {
             controller.updateViewportContainerSize(.zero)
         }
         self.controller = nil
+        video?.isGeometryFlipped = false
         video?.removeFromSuperlayer()
         video = nil
         subtitles.removeFromSuperlayer()

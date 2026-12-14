@@ -92,6 +92,7 @@ extension VideoOutput {
         }
         if overrides.removeCleanAperture {
             CVBufferRemoveAttachment(alias, kCVImageBufferCleanApertureKey)
+            CVBufferRemoveAttachment(alias, kCVImageBufferPreferredCleanApertureKey)
         } else if let aperture = overrides.cleanAperture {
             let dict: [CFString: Any] = [
                 kCVImageBufferCleanApertureWidthKey: aperture.width,
@@ -99,6 +100,7 @@ extension VideoOutput {
                 kCVImageBufferCleanApertureHorizontalOffsetKey: aperture.horizontalOffset,
                 kCVImageBufferCleanApertureVerticalOffsetKey: aperture.verticalOffset,
             ]
+            CVBufferRemoveAttachment(alias, kCVImageBufferPreferredCleanApertureKey)
             CVBufferSetAttachment(alias, kCVImageBufferCleanApertureKey, dict as CFDictionary, .shouldPropagate)
         }
         if let aspect = overrides.pixelAspectRatio {

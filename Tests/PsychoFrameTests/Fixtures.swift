@@ -89,10 +89,12 @@ final class Fixtures: Sendable {
             "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=Signs",
             "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:s:0", "forced+default"
         ])
+        // Set uncropped DisplayWidth/DisplayHeight to 640x288 (20:9 DAR on 160x96 coded => exact 4:3 PAR
+        // under mpv/IINA semantics; post-crop 144x90 displays at 192x90 with 32:15 DAR).
         try await run("mkvpropedit", [
             "movie.mkv", "--edit", "track:v1", "--set", "pixel-crop-top=2", "--set", "pixel-crop-bottom=4",
             "--set", "pixel-crop-left=6", "--set", "pixel-crop-right=10",
-            "--set", "display-width=192", "--set", "display-height=90",
+            "--set", "display-width=640", "--set", "display-height=288",
             "--set", "color-primaries=1", "--set", "color-transfer-characteristics=1"
         ])
         return url

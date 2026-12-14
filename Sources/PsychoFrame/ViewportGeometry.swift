@@ -9,6 +9,9 @@ public enum CropMode: String, Sendable, Hashable, CaseIterable {
     case mkvPixelCrop
     /// Displays the full uncropped coded pixel grid for restoration and QA inspection.
     case rawCoded
+
+    /// Semantic alias for `.mkvPixelCrop`.
+    public static let containerCrop: CropMode = .mkvPixelCrop
 }
 
 /// Controls whether sample/display aspect ratio scaling is applied during display.
@@ -260,7 +263,7 @@ public struct ViewportGeometry: Sendable, Hashable {
         let cleanAperture: VideoOutput.DisplayOverrides.CleanAperture?
         switch policy.cropMode {
         case .rawCoded:
-            removeCleanAperture = video.pixelCrop != .zero
+            removeCleanAperture = true
             cleanAperture = nil
         case .mkvPixelCrop:
             removeCleanAperture = false
@@ -283,16 +286,18 @@ public struct ViewportGeometry: Sendable, Hashable {
         let aspectRatio: VideoOutput.DisplayOverrides.AspectRatio?
         switch policy.aspectMode {
         case .storagePAR:
-            aspectRatio = video.sampleAspectRatio.num != video.sampleAspectRatio.den
-                ? VideoOutput.DisplayOverrides.AspectRatio(horizontal: 1, vertical: 1)
-                : nil
+            aspectRatio = VideoOutput.DisplayOverrides.AspectRatio(horizontal: 1, vertical: 1)
         case .displayDAR:
-            aspectRatio = video.sampleAspectRatio.num != video.sampleAspectRatio.den
-                ? VideoOutput.DisplayOverrides.AspectRatio(
+            if video.sampleAspectRatio.num != video.sampleAspectRatio.den {
+                aspectRatio = VideoOutput.DisplayOverrides.AspectRatio(
                     horizontal: Int(video.sampleAspectRatio.num),
                     vertical: Int(video.sampleAspectRatio.den)
                 )
-                : nil
+            } else if video.pixelCrop != .zero {
+                aspectRatio = VideoOutput.DisplayOverrides.AspectRatio(horizontal: 1, vertical: 1)
+            } else {
+                aspectRatio = nil
+            }
         }
         return (removeCleanAperture, cleanAperture, aspectRatio)
     }

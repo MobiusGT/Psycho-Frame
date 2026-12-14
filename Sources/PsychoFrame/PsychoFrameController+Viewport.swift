@@ -65,14 +65,20 @@ extension PsychoFrameController {
     @discardableResult
     public func syncDisplayOverrides(reapplyPausedFrame: Bool = true) async -> Bool {
         guard let engine, opening == nil else { return false }
+        let startSeekRevision = seekRevision
         let overrides = buildDisplayOverrides()
         let changed = overrides != lastSyncedDisplayOverrides
         lastSyncedDisplayOverrides = overrides
         await engine.setDisplayOverrides(overrides)
         guard self.engine === engine, !Task.isCancelled else { return false }
-        guard changed, reapplyPausedFrame, playbackState == .paused || playbackState == .ready,
+        guard changed, reapplyPausedFrame,
+              self.seekRevision == startSeekRevision,
+              self.pendingSeekTargetSeconds == nil,
+              playbackState == .paused || playbackState == .ready,
               let current = await engine.currentShownFrame() else { return true }
         guard self.engine === engine, !Task.isCancelled,
+              self.seekRevision == startSeekRevision,
+              self.pendingSeekTargetSeconds == nil,
               playbackState == .paused || playbackState == .ready else { return false }
         return await engine.presentCachedFrame(current) != nil
     }

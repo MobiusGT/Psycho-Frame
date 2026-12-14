@@ -71,7 +71,7 @@ public final class MediaSource {
     public let url: URL
     private var context: UnsafeMutablePointer<AVFormatContext>?
     private var bufferedInput: BufferedFileInput?
-    fileprivate let mountedShare: Bool
+    package let mountedShare: Bool
     public let videoStreamIndex: Int?
     public let audioStreamIndex: Int?
     private(set) public var bytesRead: Int64 = 0
@@ -204,6 +204,9 @@ public final class MediaSource {
                 code: infoStatus, operation: "avformat_find_stream_info", url: url,
                 interrupt: interrupt, format: format, forcedFormat: inputFormat != nil
             )
+        }
+        if inputFormat == nil {
+            MatroskaVideoGeometry.normalizePixelAspect(in: context, url: url)
         }
         if let name = context.pointee.iformat?.pointee.name, String(cString: name).contains("matroska"), context.pointee.pb != nil {
             // Matroska parses Cues on the first seek; a seek to the start fills the index at open.

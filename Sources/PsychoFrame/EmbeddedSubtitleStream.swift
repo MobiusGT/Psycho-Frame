@@ -282,20 +282,91 @@ struct EmbeddedSubtitleTrack: Sendable {
     }
 
     static let lookBehind = MediaTime.seconds(8)
+    static let lookAhead = MediaTime.milliseconds(500)
+    static let minLookBehindBytes: Int64 = 16 * 1024 * 1024
+    static let maxLocalLookBehindBytes: Int64 = 96 * 1024 * 1024
+    static let maxNetworkLookBehindBytes: Int64 = 64 * 1024 * 1024
+    static let lookBehindSafetyMultiplier: Double = 1.25
+    static let maxLookBehindPackets = 65_536
+
+    /// Computes a deterministic cold-seek subtitle look-behind byte budget scaled to the media
+    /// bitrate (`effectiveBytesPerSecond * lookBehindSeconds * safetyMultiplier`), clamped between
+    /// 16 MiB and 96 MiB (local) or 64 MiB (mounted network/SMB share).
+    static func lookBehindByteBudget(
+        containerBitRateBitsPerSecond: Int64?,
+        fileSizeBytes: Int64?,
+        durationSeconds: Double?,
+        lookBehindSeconds: Double = lookBehind.seconds + lookAhead.seconds,
+        safetyMultiplier: Double = lookBehindSafetyMultiplier,
+        isNetworkShare: Bool = false
+    ) -> Int64 {
+        let ceiling = isNetworkShare ? maxNetworkLookBehindBytes : maxLocalLookBehindBytes
+        guard lookBehindSeconds.isFinite, lookBehindSeconds > 0,
+              safetyMultiplier.isFinite, safetyMultiplier > 0 else {
+            return minLookBehindBytes
+        }
+        let effectiveBytesPerSecond: Double?
+        if let bitRate = containerBitRateBitsPerSecond, bitRate > 0 {
+            effectiveBytesPerSecond = Double(bitRate) / 8.0
+        } else if let fileSize = fileSizeBytes, fileSize > 0,
+                  let duration = durationSeconds, duration.isFinite, duration > 0 {
+            effectiveBytesPerSecond = Double(fileSize) / duration
+        } else {
+            effectiveBytesPerSecond = nil
+        }
+        guard let effectiveBytesPerSecond, effectiveBytesPerSecond > 0, !effectiveBytesPerSecond.isNaN else {
+            return minLookBehindBytes
+        }
+        let target = effectiveBytesPerSecond * lookBehindSeconds * safetyMultiplier
+        if target.isNaN { return minLookBehindBytes }
+        if target >= Double(ceiling) { return ceiling }
+        if target <= Double(minLookBehindBytes) { return minLookBehindBytes }
+        return Int64(target.rounded(.up))
+    }
+
+    static func lookBehindByteBudget(
+        for reader: ReelEngine.MediaSource,
+        lookBehindSeconds: Double = lookBehind.seconds + lookAhead.seconds
+    ) -> Int64 {
+        lookBehindByteBudget(
+            containerBitRateBitsPerSecond: reader.bitRate.map(Int64.init),
+            fileSizeBytes: reader.fileSize,
+            durationSeconds: effectiveDurationSeconds(of: reader),
+            lookBehindSeconds: lookBehindSeconds,
+            isNetworkShare: reader.mountedShare
+        )
+    }
+
+    private static func effectiveDurationSeconds(of reader: ReelEngine.MediaSource) -> Double? {
+        guard var duration = reader.duration, duration > .zero else { return nil }
+        if reader.formatName.contains("matroska"),
+           let start = reader.startTime, start > .zero, start < duration {
+            duration -= start
+        }
+        let seconds = duration.seconds
+        return seconds.isFinite && seconds > 0 ? seconds : nil
+    }
 
     /// Keep A/V streams enabled so an absent or very sparse subtitle cannot
     /// make one av_read_frame skip directly to EOF. Bound malformed timestamps too.
-    static func window(in reader: ReelEngine.MediaSource, stream: Int, at target: MediaTime,
-                       origin: MediaTime) throws -> [Packet] {
+    static func window(
+        in reader: ReelEngine.MediaSource,
+        stream: Int,
+        at target: MediaTime,
+        origin: MediaTime,
+        byteBudget: Int64? = nil
+    ) throws -> [Packet] {
         let start = max(origin, target - lookBehind)
         try reader.seek(toKeyframe: start)
-        let limit = target + .milliseconds(500)
+        let limit = target + lookAhead
+        let budget = byteBudget ?? lookBehindByteBudget(for: reader)
+        let stopStream = reader.videoStreamIndex ?? reader.audioStreamIndex
         var packets: [Packet] = []
         let initialBytes = reader.bytesRead
-        for _ in 0..<4_096 {
+        for _ in 0..<maxLookBehindPackets {
             try Task.checkCancellation()
-            guard reader.bytesRead - initialBytes < 16 << 20, let packet = try reader.readPacket() else { break }
-            if packet.streamIndex == reader.videoStreamIndex, let time = packet.time, time > limit { break }
+            guard reader.bytesRead - initialBytes < budget, let packet = try reader.readPacket() else { break }
+            if let stopStream, packet.streamIndex == stopStream, let time = packet.time, time > limit { break }
             if packet.streamIndex == stream { packets.append(packet) }
         }
         return packets
