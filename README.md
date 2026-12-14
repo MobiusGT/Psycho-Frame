@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/icon-dark-512.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/icon-light-512.png">
-    <img src="assets/icon-dark-512.png" alt="Psycho Frame icon" width="180" height="180">
+    <img src="assets/icon-dark-512.png" alt="Psycho Frame icon" width="256" height="256">
   </picture>
 </p>
 
