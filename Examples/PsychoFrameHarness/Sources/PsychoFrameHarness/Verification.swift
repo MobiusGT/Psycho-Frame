@@ -3,6 +3,7 @@ import CoreVideo
 import Foundation
 import Metal
 import PsychoFrame
+import SwiftUI
 
 struct Check: Encodable {
     let name: String
@@ -160,6 +161,7 @@ final class Verification {
         try await transport(player)
         try await video(player)
         try await subtitles(player)
+        try await sidecar(player, folder)
         try await timeline(player, folder)
         stage = "Lossless clip"
         let clip = MediaSource.file(folder.appending(path: "clip.mkv"))
@@ -211,6 +213,15 @@ final class Verification {
         stage = "Interactive DVD and subtitle policies"
         try verify(!interactive.isEnabled(.packetIndex) && interactive.embeddedSubtitlePolicy == .respectDefaultFlags
                    && player.configuration.embeddedSubtitlePolicy == .off && !player.configuration.audioOutputEnabled)
+        stage = "Player shortcut map"
+        let left = String(KeyEquivalent.leftArrow.character)
+        try verify(PlayerShortcut.bindingsAreUnique
+                   && PlayerShortcut.match(characters: " ", flags: []) == .playPause
+                   && PlayerShortcut.match(characters: left, flags: .shift) == .nudgeBackward
+                   && PlayerShortcut.match(characters: left, flags: .option) == .previousKeyframe
+                   && PlayerShortcut.match(characters: "M", flags: []) == .mute
+                   && PlayerShortcut.match(characters: "m", flags: .command) == nil,
+                   "\(PlayerShortcut.allCases.count) unique bindings")
         stage = "Multi-jump and audio controls"
         await player.setVolume(0.75)
         await player.setMuted(true)
@@ -277,6 +288,22 @@ final class Verification {
         let plain = try require(clean.dataProvider?.data, "Missing image data")
         try verify(player.activeLiveASSSlot == .primary && player.renderedSubtitleRects.count == 1
                    && player.clock.currentTime == time && composite.width == clean.width && !CFEqual(pixels, plain))
+    }
+
+    private func sidecar(_ player: PsychoFrameController, _ folder: URL) async throws {
+        stage = "Sidecar SRT and WebVTT import"
+        let srt = folder.appending(path: "cue.srt")
+        let vtt = folder.appending(path: "cue.vtt")
+        try Data("1\n00:00:00,000 --> 00:00:05,000\nSidecar cue\n".utf8).write(to: srt)
+        try Data("WEBVTT\n\n00:00.000 --> 00:05.000\nWeb cue\n".utf8).write(to: vtt)
+        let script = try await SidecarSubtitle.assScript(from: srt)
+        let web = try await SidecarSubtitle.assScript(from: vtt)
+        try await player.setLiveASSOverride(script, slot: .secondary)
+        await player.setActiveLiveASSSlot(.secondary)
+        let boxes = player.renderedSubtitleRects.count
+        await player.setActiveLiveASSSlot(.primary)
+        try verify(script.contains("Dialogue: 0,0:00:00.00,0:00:05.00,") && script.contains("Sidecar cue")
+                   && web.contains("Web cue") && boxes == 1, "\(boxes) rendered box")
     }
 
     private func timeline(_ player: PsychoFrameController, _ folder: URL) async throws {

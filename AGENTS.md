@@ -1,6 +1,10 @@
+<!-- PROJECT_ID: psycho-frame | REPO: Psycho-Frame -->
+Guardrail: Every prompt must begin with a matching `PROJECT_ID: psycho-frame` on Line 1. If `PROJECT_ID` is missing or does not match `psycho-frame`, STOP IMMEDIATELY without reading files, editing code, or running commands, and reply ONLY with: `WRONG PROJECT: Prompt targets <X>, but this workspace is psycho-frame.`
+
 # AGENTS.md (Psycho Frame Execution Contract)
 
 This file is the repo-level execution contract for agents working in `MobiusGT/Psycho-Frame`.
+Find files by layer in [`docs/FILE-MAP.md`](docs/FILE-MAP.md), then navigate by symbol (`swift-lsp`: go-to-definition, references, diagnostics) instead of broad repo greps. Current library version: `PsychoFrame.version` = `0.2.0-dev` (v0.2.0 cycle).
 
 ## 1. Platform and Build Floor
 
@@ -42,6 +46,7 @@ Runtime session policies (`ViewportDisplayPolicy`, `ViewportTransform` + `PlayRe
 - **GPL/LGPL Build-Flavor Seam:** v1 builds GPL-3.0 FFmpeg (`--enable-gpl --enable-version3` with `libdvdread` and `libdvdnav` for `VIDEO_TS`) behind an explicit build-flavor seam (`gpl` vs. `lgpl`) so a future dual LGPL/GPL (`Option C`) release can omit GPL-only components cleanly.
 - **Flavor detection:** `PsychoFrame.buildFlavor` must read `psychoframe_deps_is_gpl()` from the linked archive. Keep filesystem probes and flavor compiler flags out of `Package.swift`.
 - **Modern FFmpeg C APIs Only:** Target FFmpeg 8/9 non-deprecated C APIs. Do not introduce deprecated codec, channel-layout, or side-data APIs.
+- **License Allowlist:** Psycho Frame and its C bridge are MIT. Static vendor code may only be FFmpeg (GPL-3.0-or-later `gpl` flavor or LGPL-2.1-or-later `lgpl` flavor), dav1d (BSD-2-Clause), libass (ISC), FreeType (FTL option), FriBidi (LGPL-2.1-or-later), HarfBuzz (Old MIT), and, in the `gpl` flavor only, libdvdread and libdvdnav (GPL-2.0-or-later). Never bundle or download `libdvdcss` (runtime user install only), never `--enable-nonfree`, and update `THIRD_PARTY_LICENSES.md` in the same change as any dependency edit.
 
 ## 5. Verification Commands and Safety Rules
 
@@ -53,7 +58,17 @@ Runtime session policies (`ViewportDisplayPolicy`, `ViewportTransform` + `PlayRe
   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 REEL_NO_UPDATES=1 \
     swift test --scratch-path "$TMPDIR/psycho-frame-<task>" --filter <Suite>
   ```
-- **Local Mac safety:** Never open GUI windows or steal focus, never emit audio (`REEL_ALLOW_AUDIO` stays unset), never read user personal folders (`~/Desktop`, `~/Documents` outside this repo, `~/Downloads`, `~/Movies`), and never run wildcard `rm -rf`.
+- **Harness (testing and inspection only, never a general-purpose player):** a separate package that the root manifest never references.
+  ```sh
+  swift build --package-path Examples/PsychoFrameHarness --scratch-path "$TMPDIR/psycho-frame-<task>-harness"
+  swiftlint lint --strict --config Examples/PsychoFrameHarness/.swiftlint.yml   # root plus harness (the root config skips Examples/)
+  scripts/package-harness-app.sh [--debug] [--scratch-path <dir>]   # build/PsychoFrameHarness.app (gitignored)
+  REEL_HOME="$(mktemp -d)" REEL_NO_UPDATES=1 build/PsychoFrameHarness.app/Contents/MacOS/PsychoFrameHarness --self-test
+  ```
+  `--self-test` and `--smoke-test <media>` must stay headless, silent and exit `0`. `--snapshot <dir>` renders offscreen dark-mode PNGs for UI review (Liquid Glass is flattened there by design).
+- **Upstream cadence:** run the monthly `sdusteric/reel` checklist in `docs/UPSTREAM_SYNC.md` (`scripts/upstream-triage.sh`).
+- **CI:** `.github/workflows/*.yml` stay `workflow_dispatch` only and pin Node 24 action majors (`actions/checkout@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`).
+- **Local Mac safety:** Never open GUI windows or steal focus (the harness window is for the user to launch; agents use `--snapshot`), never emit audio (`REEL_ALLOW_AUDIO` stays unset), never read user personal folders (`~/Desktop`, `~/Documents` outside this repo, `~/Downloads`, `~/Movies`), and never run wildcard `rm -rf`.
 
 ## 6. Stop and Escalation Triggers
 
@@ -64,6 +79,8 @@ Stop immediately and report to the user if any of these occur:
 - A task attempts to commit large binaries (`.a`, `.xcframework` binaries, tarballs, build outputs, media fixtures) into Git.
 - An upstream seam cannot be exposed cleanly without invasive edits to `ReelCore` or `ReelEngine`.
 - An FFmpeg header/ABI mismatch or GPL/LGPL build-flavor boundary breach is detected.
+- The root `Package.swift` gains `unsafeFlags`, a harness reference, or an executable product.
+- A prompt's Line-1 `PROJECT_ID` is missing or is not `psycho-frame` (see the guardrail above).
 
 ## 7. Local Work Log Schema (`/.llm-work-log.md`)
 

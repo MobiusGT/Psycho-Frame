@@ -1,28 +1,73 @@
 # PsychoFrameHarness
 
-Build from the repository root on Apple Silicon with macOS 27+, Swift 6.4 and
-the local PsychoFrameDeps XCFramework.
+**Testing & Inspection Harness Only.** It exercises the PsychoFrame library and is not a
+general-purpose media player. Build from the repository root on Apple Silicon with macOS 27+,
+Swift 6.4 and the local PsychoFrameDeps XCFramework. The root package never references it.
+
+## App bundle
 
 ~~~sh
-swift build --package-path Examples/PsychoFrameHarness
-harness=Examples/PsychoFrameHarness/.build/debug/PsychoFrameHarness
+scripts/package-harness-app.sh            # release build into build/PsychoFrameHarness.app
+scripts/package-harness-app.sh --debug    # faster local build, same bundle path
+~~~
+
+The script writes `Contents/Info.plist` (macOS 27.0 minimum, Retina, Dark Mode, Open With for
+`.mkv`, `.mp4`, `.mov`, `.ts`, `.m2ts`, `.vob`, `.iso`, `.ass`, `.srt`, `.vtt` and folders at
+Alternate rank), an `AppIcon.icns` made from `assets/icon-dark-512.png`, and an ad-hoc signature.
+It registers nothing with LaunchServices. Finder "Open With", Dock drops and media paths on the
+command line all open in the running window.
+
+## Headless modes
+
+~~~sh
+harness=build/PsychoFrameHarness.app/Contents/MacOS/PsychoFrameHarness
 "$harness" --self-test --json /tmp/psychoframe-checks.json
 "$harness" --smoke-test "$MEDIA" --json /tmp/psychoframe-media.json
 "$harness" --snapshot /tmp/psychoframe-snapshots
 ~~~
 
-The self-test needs Metal, the GPL build, ffmpeg with libx264 and mkvpropedit on
-PATH. It shares the synthetic DVD generator via a relative source symlink. It
-runs in temporary storage and needs no media files. The smoke test accepts a
-local video or DVD directory and selects the first non-stub title. The checks
-stop on failure and return a nonzero status. JSON is optional. Native decoder
-diagnostics go to stderr. Both tests always disable audio output. Snapshots use
-synthetic artwork and the same window content rendered offscreen.
+`swift build --package-path Examples/PsychoFrameHarness` builds the same executable without the
+bundle. The self-test needs Metal, the GPL build, and ffmpeg with libx264 and mkvpropedit on PATH;
+it generates its media in temporary storage and shares the synthetic DVD generator through a
+relative source symlink. The smoke test takes a local video or DVD directory. Both stop on the first
+failure, return nonzero, write optional JSON and always disable audio output. Snapshots render each
+inspector tab offscreen in dark mode with synthetic artwork and flat stand-ins for Liquid Glass.
 
-Launch without arguments for the interactive inspector. Drop a file or folder
-on the viewport or use Command-O. Safe areas show 93% action and 90% title
-bounds. Intersecting subtitle boxes turn red. In Tracks, edit and apply each
-ASS slot once, then switch slots to compare without reparsing. Audio output
-stays silent unless the host explicitly enables REEL_ALLOW_AUDIO. In silent
-sessions the step-audio toggle reports the peak of each 60 ms burst. Tools
-selects DVD titles and captures a frame without moving the playback clock.
+## Window
+
+Launch without arguments. The chromeless viewport fills the stage; the glass transport floats at
+the bottom and fades while playing once the pointer rests. Drop video files, a `VIDEO_TS` folder, a
+UDF `.iso` or paired `.IFO`/`.BUP`/`.VOB` files on the stage. Drop `.ass`, `.ssa`, `.srt` or `.vtt` on
+a loaded video to replace the active live ASS slot without unloading it.
+
+The inspector (Command-I) has four tabs. Picture: decoder, deinterlace (off under raw software
+decode), crop, aspect, scaling, zoom 100% to 400% with pan, and color override. Tracks: audio and
+embedded subtitle tracks, visibility, the A/B live ASS editor, custom fonts, waveform and overlays.
+DVD: titles, angles, chapters and lossless MKV export. Telemetry: pipeline, colorimetry, field
+order, repeat pict, picture type, drops, GOP ring buffer, A-B range, off-clock capture and the
+self-test. Safe areas show 93% action and 90% title bounds; overlapping subtitle boxes turn red.
+Audio stays silent unless the host enables `REEL_ALLOW_AUDIO`.
+
+## Keyboard shortcuts
+
+Single-key shortcuts never fire while a text field or the ASS editor has focus.
+
+| Keys | Action |
+| --- | --- |
+| Command-O / Shift-Command-O | Open media / Open DVD folder or ISO |
+| Command-W / Command-Q | Close window / Quit |
+| Control-Command-F | Toggle full screen |
+| Command-I | Show or hide the inspector |
+| Space | Play or pause |
+| , / . | Step back / forward 1 frame |
+| Left / Right Arrow | Seek back / forward 5 seconds |
+| Shift-Left / Shift-Right | Seek back / forward 1 second |
+| Option-Left / Option-Right | Previous / next keyframe |
+| Up / Down Arrow | Volume up / down 5% |
+| M | Mute |
+| S | Show or hide subtitles |
+| [ / ] / \ | Slower / faster / normal speed (0.25x to 2x) |
+| Command-+ / Command-- / Command-0 | Zoom in / out / reset to 100% |
+| C | Cycle crop mode (container crop, raw coded) |
+| D | Toggle deinterlace |
+| G | Safe area and subtitle bounds overlay |

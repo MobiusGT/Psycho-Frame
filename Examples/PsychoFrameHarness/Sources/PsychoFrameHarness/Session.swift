@@ -1,61 +1,142 @@
+import AppKit
 import CoreMedia
 import PsychoFrame
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// Engine features that need a fresh controller when they change.
+struct EngineOptions: Hashable {
+    var decoder: DecoderPolicy = .automatic
+    var stepAudio = false
+    /// Exact-PTS peaks decode the whole active audio track in the background, so they stay opt-in.
+    var waveform = false
+}
+
+enum InspectorTab: String, CaseIterable, Identifiable {
+    case picture, tracks, dvd, telemetry
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .picture: "Picture"
+        case .tracks: "Tracks"
+        case .dvd: "DVD"
+        case .telemetry: "Telemetry"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .picture: "photo"
+        case .tracks: "captions.bubble"
+        case .dvd: "opticaldisc"
+        case .telemetry: "waveform.path.ecg"
+        }
+    }
+}
+
+struct ChapterMark: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let seconds: Double
+}
+
+struct Flash: Equatable {
+    let id = UUID()
+    let text: String
+    let symbol: String
+}
+
+enum OpenKind {
+    case media, disc, audio, subtitle, fonts
+}
 
 @MainActor @Observable
 final class Session {
+    static let speeds: [Double] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
+    static let maxZoom = 4.0
+    static let zoomStep = 0.25
+    static let volumeStep: Float = 0.05
+
     var player: PsychoFrameController
     private var selection: ResolvedMediaSelection?
-    var source: MediaSource? { selection?.source }
-    var titles: [DVDTitleInfo] { selection?.catalog?.titles ?? [] }
+    private(set) var angle = 1
+    private(set) var options: EngineOptions
+    private(set) var fileChapters: [ChapterMark] = []
     private var loadTask: Task<Void, Never>?
     var loading: Bool { loadTask != nil }
     var acceptsMedia: Bool { !busy && !testing }
-    var guides = true
-    var boxes = true
+    var showInspector = true
+    var tab = InspectorTab.picture
+    var guides = false
+    var boxes = false
     var scripts: [LiveASSSlot: String] = [.primary: Fixtures.script(["Primary"]), .secondary: Fixtures.script(["Alternate"])]
     var installed: [LiveASSSlot: String] = [:]
+    var slotSources: [LiveASSSlot: String] = [:]
+    private(set) var fonts: [URL] = []
     var error: String?
     var busy = false
     var capture: CGImage?
     var testStatus = ""
     var testing = false
     var burstPeak: Float?
+    private(set) var flash: Flash?
+    private(set) var exportProgress: Double?
     let mock: Bool
+    private let mockEmpty: Bool
     @ObservationIgnored private var transportTask: Task<Void, Never>?
+    @ObservationIgnored private var chapterTask: Task<Void, Never>?
+    @ObservationIgnored private var exportTask: Task<Void, Never>?
+    @ObservationIgnored private var flashTask: Task<Void, Never>?
 
-    static func interactiveConfiguration(
-        decoder: DecoderPolicy = .automatic,
-        burst: Bool = false
-    ) -> PsychoFrameConfiguration {
-        .harness(decoder: decoder, audio: true, burst: burst, indexPackets: false,
-                 subtitlePolicy: .respectDefaultFlags)
+    static func interactiveConfiguration(_ options: EngineOptions = .init()) -> PsychoFrameConfiguration {
+        .harness(decoder: options.decoder, audio: true, burst: options.stepAudio, peaks: options.waveform,
+                 indexPackets: false, subtitlePolicy: .respectDefaultFlags)
     }
 
-    init(mock: Bool = false, inspecting: Bool = false) {
+    init(mock: Bool = false, inspecting: Bool = false, empty: Bool = false) {
         self.mock = mock
-        let decoder: DecoderPolicy = inspecting ? .forceSoftwareRaw : .automatic
+        mockEmpty = empty
+        let initial = EngineOptions(decoder: inspecting ? .forceSoftwareRaw : .automatic)
+        options = initial
         let config: PsychoFrameConfiguration = mock
-            ? .harness(decoder: decoder, audio: false)
-            : Self.interactiveConfiguration(decoder: decoder)
+            ? .harness(decoder: initial.decoder, audio: false)
+            : Self.interactiveConfiguration(initial)
         player = PsychoFrameController(configuration: config)
         if inspecting {
             player.viewportDisplayPolicy = .init(cropMode: .rawCoded, aspectMode: .storagePAR, scalingFilter: .nearest)
             player.viewportTransform = .init(zoom: 2)
-            guides = false
         }
     }
 
-    var loaded: Bool { mock || player.mediaInfo != nil }
+    var loaded: Bool { mock ? !mockEmpty : player.mediaInfo != nil }
+    var hasVideo: Bool { mock ? !mockEmpty : player.mediaInfo?.videoStreamIndex != nil }
+    var source: MediaSource? { selection?.source }
+    var catalog: DVDCatalog? { selection?.catalog }
+    var titles: [DVDTitleInfo] { catalog?.titles ?? [] }
+    var currentTitle: DVDTitleInfo? {
+        guard case .dvdTitle(_, let index, _) = source else { return nil }
+        return titles.first { $0.id == index }
+    }
+    var chapters: [ChapterMark] {
+        guard let currentTitle else { return fileChapters }
+        return currentTitle.chapters.map { ChapterMark(id: $0.index, title: "Chapter \($0.index)", seconds: $0.startTime.milliseconds / 1_000) }
+    }
+    var exporting: Bool { exportProgress != nil }
+    var overlaysVisible: Bool { guides || boxes }
+    var rawDecode: Bool { options.decoder == .forceSoftwareRaw }
+
     var filename: String {
-        if mock { return "Twilight Study.mkv" }
+        if mock { return mockEmpty ? "PsychoFrame Harness" : "Twilight Study.mkv" }
         switch source {
         case .file(let url): return url.lastPathComponent
-        case .dvdTitle(_, let id, _): return "VIDEO_TS  /  Title \(id)"
-        case nil: return "Psycho Frame"
+        case .dvdTitle(_, let id, _): return angle == 1 ? "VIDEO_TS  /  Title \(id)" : "VIDEO_TS  /  Title \(id)  /  Angle \(angle)"
+        case nil: return "PsychoFrame Harness"
         }
     }
 
+    // MARK: Work dispatch
+
+    /// Heavier work that blocks the inspector until it finishes.
     func perform(_ action: @escaping @MainActor () async throws -> Void) {
         guard acceptsMedia, !loading else { return }
         transportTask?.cancel()
@@ -63,7 +144,15 @@ final class Session {
         busy = true
         Task {
             defer { busy = false }
-            do { try await action() } catch { self.error = String(describing: error) }
+            do { try await action() } catch { self.error = Self.describe(error) }
+        }
+    }
+
+    /// Quick toggles that should not dim the window while they settle.
+    func background(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !mock, loaded, acceptsMedia, !loading else { return }
+        Task {
+            do { try await action() } catch { self.error = Self.describe(error) }
         }
     }
 
@@ -77,44 +166,93 @@ final class Session {
             } catch is CancellationError {
                 // Superseded by a newer transport action.
             } catch {
-                self.error = String(describing: error)
+                self.error = Self.describe(error)
             }
         }
     }
 
+    private static func describe(_ error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+    }
+
+    func show(_ text: String, symbol: String) {
+        let next = Flash(text: text, symbol: symbol)
+        flash = next
+        flashTask?.cancel()
+        flashTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_100))
+            guard !Task.isCancelled, let self, self.flash == next else { return }
+            self.flash = nil
+        }
+    }
+
+    // MARK: Transport
+
     func togglePlayPause() {
+        guard !mock, loaded else { return }
+        let playing = player.playbackState == .playing
+        show(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill")
         runTransport {
-            if self.player.playbackState == .playing {
-                await self.player.pause()
-            } else {
-                await self.player.play()
-            }
+            if playing { await self.player.pause() } else { await self.player.play() }
         }
     }
 
     func stepFrames(_ delta: Int) {
-        runTransport {
-            _ = try await self.player.stepFrame(by: delta)
-        }
+        guard loaded else { return }
+        show(delta > 0 ? "+\(delta) frame" : "\(delta) frame", symbol: delta > 0 ? "forward.frame.fill" : "backward.frame.fill")
+        runTransport { _ = try await self.player.stepFrame(by: delta) }
     }
 
     func jumpSeconds(_ delta: Double) {
-        runTransport {
-            try await self.player.seek(bySeconds: delta, exact: true)
-        }
+        guard loaded else { return }
+        show(delta > 0 ? "+\(delta.formatted()) s" : "\(delta.formatted()) s", symbol: delta > 0 ? "goforward" : "gobackward")
+        runTransport { try await self.player.seek(bySeconds: delta, exact: true) }
     }
 
     func jumpKeyframe(_ direction: KeyframeSearchDirection) {
+        guard loaded else { return }
+        let forward = direction == .forward
+        show(forward ? "Next keyframe" : "Previous keyframe", symbol: forward ? "forward.end.fill" : "backward.end.fill")
+        runTransport { try await self.player.seekToKeyframe(direction: direction) }
+    }
+
+    func seek(toSeconds seconds: Double) {
         runTransport {
-            try await self.player.seekToKeyframe(direction: direction)
+            try await self.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1_000_000), exact: true)
         }
     }
 
     func setPlaybackRate(_ rate: Double) {
         guard !mock, loaded, acceptsMedia, !loading else { return }
-        Task { [weak self] in
-            await self?.player.setRate(rate)
-        }
+        show("Speed \(rate.formatted())×", symbol: "speedometer")
+        Task { [weak self] in await self?.player.setRate(rate) }
+    }
+
+    func stepSpeed(_ direction: Int) {
+        let index = Self.speeds.enumerated().min { abs($0.element - player.rate) < abs($1.element - player.rate) }?.offset ?? 3
+        let next = Self.speeds[min(Self.speeds.count - 1, max(0, index + direction))]
+        setPlaybackRate(next)
+    }
+
+    func adjustVolume(by delta: Float) {
+        guard !mock, loaded else { return }
+        let value = min(1, max(0, player.volume + delta))
+        player.volume = value
+        if value > 0, player.isMuted { player.isMuted = false }
+        show("Volume \(Int((value * 100).rounded()))%", symbol: value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+    }
+
+    func toggleMute() {
+        guard !mock, loaded else { return }
+        player.isMuted.toggle()
+        show(player.isMuted ? "Muted" : "Sound on", symbol: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+    }
+
+    func toggleSubtitles() {
+        guard loaded else { return }
+        let visible = !(player.embeddedSubtitlesVisible || player.liveASSOverrideVisible)
+        show(visible ? "Subtitles on" : "Subtitles off", symbol: visible ? "captions.bubble.fill" : "captions.bubble")
+        background { await self.player.setSubtitleVisibility(embedded: visible, liveOverride: visible) }
     }
 
     func scrub(toSeconds seconds: Double) {
@@ -131,18 +269,152 @@ final class Session {
         player.seekCoalesced(to: CMTime(seconds: seconds, preferredTimescale: 1_000_000), exact: true)
     }
 
-    func choose(audio: Bool = false) {
-        guard acceptsMedia, !audio || !loading else { return }
+    // MARK: Picture
+
+    func zoom(by delta: Double) {
+        var transform = player.viewportTransform
+        transform.zoom = min(Self.maxZoom, max(1, transform.zoom + delta))
+        if transform.zoom == 1 { transform.pan = .zero }
+        player.viewportTransform = transform
+        show("Zoom \(Int((transform.zoom * 100).rounded()))%", symbol: delta > 0 ? "plus.magnifyingglass" : "minus.magnifyingglass")
+    }
+
+    func resetZoom() {
+        player.viewportTransform = .identity
+        show("Zoom 100%", symbol: "1.magnifyingglass")
+    }
+
+    func cycleCrop() {
+        let modes = CropMode.allCases
+        let next = modes[((modes.firstIndex(of: player.viewportDisplayPolicy.cropMode) ?? 0) + 1) % modes.count]
+        player.viewportDisplayPolicy.cropMode = next
+        show(next == .rawCoded ? "Crop: raw coded" : "Crop: container", symbol: "crop")
+    }
+
+    func toggleDeinterlace() {
+        guard loaded else { return }
+        guard !rawDecode else {
+            show("Raw software decode keeps fields", symbol: "rectangle.split.1x2")
+            return
+        }
+        let on = player.deinterlaceMode != .automatic
+        show(on ? "Deinterlace on" : "Deinterlace off", symbol: "rectangle.split.1x2")
+        background { await self.player.setDeinterlaceMode(on ? .automatic : .off) }
+    }
+
+    func toggleOverlays() {
+        let visible = !overlaysVisible
+        guides = visible
+        boxes = visible
+        show(visible ? "Safe area and subtitle bounds" : "Overlays hidden", symbol: "viewfinder")
+    }
+
+    // MARK: Opening
+
+    func choose(_ kind: OpenKind = .media) {
+        guard acceptsMedia else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.allowsMultipleSelection = !audio
-        panel.canChooseDirectories = !audio
-        panel.prompt = audio ? "Attach Audio" : "Open"
+        switch kind {
+        case .media:
+            panel.allowsMultipleSelection = true
+            panel.canChooseDirectories = true
+            panel.message = "Choose media, paired IFO/BUP/VOB files, a VIDEO_TS folder or a DVD image."
+        case .disc:
+            panel.allowsMultipleSelection = true
+            panel.canChooseDirectories = true
+            panel.allowedContentTypes = ["iso", "ifo", "bup", "vob"].compactMap { UTType(filenameExtension: $0) }
+            panel.message = "Choose a VIDEO_TS folder, a UDF disc image or paired IFO/BUP/VOB files."
+        case .audio:
+            guard loaded, !loading else { return }
+            panel.prompt = "Attach Audio"
+        case .subtitle:
+            panel.allowedContentTypes = SidecarSubtitle.extensions.compactMap { UTType(filenameExtension: $0) }
+            panel.prompt = "Load Subtitle"
+            panel.message = "The file replaces the active live ASS slot. The video keeps playing."
+        case .fonts:
+            panel.allowsMultipleSelection = true
+            panel.allowedContentTypes = [.font]
+            panel.prompt = "Register Fonts"
+        }
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        if audio, let url = panel.url {
-            perform { try await self.player.attachExternalAudio(.init(url: url)) }
-        } else {
-            open(panel.urls)
+        switch kind {
+        case .media, .disc: open(panel.urls)
+        case .audio:
+            if let url = panel.url { perform { try await self.player.attachExternalAudio(.init(url: url)) } }
+        case .subtitle:
+            if let url = panel.url { importSubtitle(url) }
+        case .fonts: registerFonts(panel.urls)
+        }
+    }
+
+    /// Accepts any mix of media, disc parts and sidecar subtitles (drops, Open With, launch arguments).
+    func open(_ urls: [URL]) {
+        let subtitles = urls.filter(SidecarSubtitle.accepts)
+        let media = urls.filter { !SidecarSubtitle.accepts($0) }
+        guard !media.isEmpty else {
+            if let subtitle = subtitles.first { importSubtitle(subtitle) }
+            return
+        }
+        startLoad { [self] in
+            let next = try await DVDFolderResolver.resolve(media)
+            try await replace(next, options: options, angle: 1)
+            if let subtitle = subtitles.first { try await installSubtitle(subtitle) }
+        }
+    }
+
+    func importSubtitle(_ url: URL) {
+        guard loaded, !mock else {
+            error = "Open a video first. \(url.lastPathComponent) loads into the active live ASS slot."
+            return
+        }
+        perform { try await self.installSubtitle(url) }
+    }
+
+    private func installSubtitle(_ url: URL) async throws {
+        let slot = player.activeLiveASSSlot
+        let script = try await SidecarSubtitle.assScript(from: url)
+        try await player.setLiveASSOverride(script, slot: slot)
+        if !player.liveASSOverrideVisible {
+            await player.setSubtitleVisibility(embedded: player.embeddedSubtitlesVisible, liveOverride: true)
+        }
+        scripts[slot] = script
+        installed[slot] = script
+        slotSources[slot] = url.lastPathComponent
+        show("\(url.lastPathComponent) in \(slot.rawValue) slot", symbol: "captions.bubble.fill")
+    }
+
+    func applyScript(_ slot: LiveASSSlot) {
+        let text = scripts[slot]
+        perform {
+            try await self.player.setLiveASSOverride(text, slot: slot)
+            self.installed[slot] = text
+            self.slotSources[slot] = nil
+        }
+    }
+
+    func removeScript(_ slot: LiveASSSlot) {
+        perform {
+            try await self.player.setLiveASSOverride(nil, slot: slot)
+            self.installed[slot] = nil
+            self.slotSources[slot] = nil
+        }
+    }
+
+    func registerFonts(_ urls: [URL]) {
+        guard !mock else { return }
+        let added = urls.filter { !fonts.contains($0) }
+        guard !added.isEmpty else { return }
+        perform {
+            try await self.player.registerFonts(added.map(FontSource.fileURL))
+            self.fonts += added
+        }
+    }
+
+    func clearFonts() {
+        perform {
+            await self.player.clearRegisteredFonts()
+            self.fonts.removeAll()
         }
     }
 
@@ -157,7 +429,7 @@ final class Session {
                 try Task.checkCancellation()
                 try await action()
             } catch {
-                if !Task.isCancelled { self.error = (error as? LocalizedError)?.errorDescription ?? String(describing: error) }
+                if !Task.isCancelled { self.error = Self.describe(error) }
             }
         }
     }
@@ -167,37 +439,34 @@ final class Session {
         loadTask = nil
         selection = nil
         transportTask?.cancel()
+        chapterTask?.cancel()
+        exportTask?.cancel()
         Task { [player] in await player.teardown() }
-    }
-
-    func open(_ urls: [URL]) {
-        startLoad { [self] in
-            let next = try await DVDFolderResolver.resolve(urls)
-            try await replace(next, decoder: player.configuration.decoderPolicy,
-                              burst: player.configuration.isEnabled(.frameStepAudioBurst))
-        }
     }
 
     func selectTitle(_ title: Int) {
         guard let selection else { return }
-        startLoad { [self] in
-            try await replace(selection.selectingTitle(title), decoder: player.configuration.decoderPolicy,
-                              burst: player.configuration.isEnabled(.frameStepAudioBurst))
-        }
+        startLoad { [self] in try await replace(selection.selectingTitle(title), options: options, angle: 1) }
     }
 
-    func configure(decoder: DecoderPolicy, burst: Bool) {
-        startLoad { [self] in try await replace(selection, decoder: decoder, burst: burst) }
+    func selectAngle(_ angle: Int) {
+        guard let selection, angle != self.angle else { return }
+        startLoad { [self] in try await replace(selection, options: options, angle: angle) }
+    }
+
+    func configure(_ options: EngineOptions) {
+        guard options != self.options else { return }
+        startLoad { [self] in try await replace(selection, options: options, angle: angle) }
     }
 
     // Commit the replacement only after the last suspension that can fail or be cancelled.
-    private func replace(_ selection: ResolvedMediaSelection?, decoder: DecoderPolicy, burst: Bool) async throws {
+    private func replace(_ selection: ResolvedMediaSelection?, options: EngineOptions, angle: Int) async throws {
         try Task.checkCancellation()
         let media = selection?.source
         let previous = player
         let config: PsychoFrameConfiguration = mock
-            ? .harness(decoder: decoder, burst: burst)
-            : Self.interactiveConfiguration(decoder: decoder, burst: burst)
+            ? .harness(decoder: options.decoder, burst: options.stepAudio)
+            : Self.interactiveConfiguration(options)
         let next = PsychoFrameController(configuration: config)
         next.viewportDisplayPolicy = previous.viewportDisplayPolicy
         next.viewportTransform = previous.viewportTransform
@@ -205,11 +474,16 @@ final class Session {
         next.isMuted = previous.isMuted
         do {
             if let selection {
-                try await next.load(selection)
+                if case .dvdTitle(let folder, let title, _) = selection.source, angle != 1, let catalog = selection.catalog {
+                    try await next.load(.dvdTitle(folderURL: folder, titleIndex: title, angle: angle), dvdCatalog: catalog)
+                } else {
+                    try await next.load(selection)
+                }
                 try Task.checkCancellation()
+                if !fonts.isEmpty { try await next.registerFonts(fonts.map(FontSource.fileURL)) }
                 if media == source {
                     try await next.seek(previous.clock.currentTime)
-                    if decoder == previous.configuration.decoderPolicy {
+                    if options.decoder == previous.configuration.decoderPolicy {
                         await next.setDeinterlaceMode(previous.deinterlaceMode)
                     }
                     next.colorOverride = previous.colorOverride
@@ -234,16 +508,73 @@ final class Session {
             throw error
         }
         burstPeak = nil
-        if burst {
+        if options.stepAudio {
             next.setFrameStepAudioBurstHandler { [weak self] burst in
                 self?.burstPeak = burst.samples.reduce(0) { max($0, abs($1)) }
             }
         }
-        if media != source { installed.removeAll() }
+        let changedMedia = media != source
+        if changedMedia {
+            installed.removeAll()
+            slotSources.removeAll()
+        }
         self.selection = selection
+        self.angle = angle
+        self.options = options
         player = next
         await previous.teardown()
+        if changedMedia { refreshChapters() }
     }
+
+    private func refreshChapters() {
+        chapterTask?.cancel()
+        fileChapters = []
+        guard !mock, case .file(let url)? = source else { return }
+        chapterTask = Task { [weak self] in
+            guard let probe = try? await PsychoFrameTools.probe(.file(url)), !Task.isCancelled else { return }
+            self?.fileChapters = probe.chapters.enumerated().map { offset, chapter in
+                ChapterMark(id: offset + 1, title: chapter.title ?? "Chapter \(offset + 1)", seconds: chapter.start.milliseconds / 1_000)
+            }
+        }
+    }
+
+    // MARK: DVD export
+
+    func exportTitle(chapters range: ClosedRange<Int>?) {
+        guard let catalog, let title = currentTitle, !exporting else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "mkv") ?? .movie]
+        panel.nameFieldStringValue = String(format: "Title %02d.mkv", title.id)
+        panel.message = "Lossless stream copy: MPEG-2 with RFF flags, every audio stream, VobSub and chapters."
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        let angle = angle
+        exportProgress = 0
+        exportTask = Task { [weak self] in
+            do {
+                try await PsychoFrameTools.exportDVDTitleLossless(
+                    from: catalog.rootURL, titleIndex: title.id, angle: angle, chapterRange: range, to: destination
+                ) { fraction in
+                    Task { @MainActor in
+                        if let self, self.exportProgress != nil { self.exportProgress = fraction }
+                    }
+                }
+                self?.show("Exported \(destination.lastPathComponent)", symbol: "checkmark.circle.fill")
+            } catch is CancellationError {
+                self?.show("Export cancelled", symbol: "xmark.circle")
+            } catch {
+                if !Task.isCancelled { self?.error = Self.describe(error) }
+            }
+            self?.exportProgress = nil
+        }
+    }
+
+    func cancelExport() {
+        exportTask?.cancel()
+        exportTask = nil
+        exportProgress = nil
+    }
+
+    // MARK: Self-test
 
     func runTests() {
         guard !testing else { return }

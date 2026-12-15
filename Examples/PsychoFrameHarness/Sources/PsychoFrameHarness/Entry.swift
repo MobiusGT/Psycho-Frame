@@ -3,9 +3,18 @@ import SwiftUI
 @main
 @MainActor
 enum Entry {
+    static let usage = "Usage: PsychoFrameHarness [--self-test | --smoke-test <media>] [--json <file>] | --snapshot <dir> | [<media>...]"
+
     static func main() {
         var args = Array(CommandLine.arguments.dropFirst())
-        guard !args.isEmpty else { HarnessApp.main(); return }
+        // `--` selects a headless mode. Anything else (no arguments, LaunchServices or AppKit
+        // `-Key value` pairs, media paths) starts the window, opening the paths that exist.
+        guard args.first?.hasPrefix("--") == true else {
+            HarnessDelegate.launchURLs = args.filter { !$0.hasPrefix("-") && FileManager.default.fileExists(atPath: $0) }
+                .map { URL(filePath: $0) }
+            HarnessApp.main()
+            return
+        }
         Task {
             do {
                 let mode = args.removeFirst()
@@ -19,7 +28,7 @@ enum Entry {
                     args.removeLast()
                 }
                 guard (mode == "--self-test" && args.isEmpty) || (mode == "--smoke-test" && args.count == 1) else {
-                    throw HarnessError("Usage: PsychoFrameHarness [--self-test | --smoke-test <media>] [--json <file>] | --snapshot <dir>")
+                    throw HarnessError(usage)
                 }
                 let media = args.first.map { URL(filePath: $0) }
                 if let media, let json, media.resolvingSymlinksInPath() == json.resolvingSymlinksInPath() {

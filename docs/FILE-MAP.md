@@ -1,0 +1,48 @@
+# File Map
+
+Jump table for agents: find the owning file here, then navigate by symbol (`swift-lsp`). Upstream layers
+(`ReelCore`, `ReelEngine`, `CReelDeps`) take surgical seams only; Psycho Frame code is additive.
+
+| Layer | File Path | Key Symbols / Responsibilities |
+| --- | --- | --- |
+| ReelEngine | `Sources/ReelEngine/PlaybackEngine.swift` | `PlaybackEngine` (synchronizer clock, seek, tracks), `EngineCounters` |
+| ReelEngine | `Sources/ReelEngine/PlaybackEngine+Embedded.swift`, `+TimelineAudio.swift` | Embedded seams for PsychoFrame, `ExternalAudioInput` |
+| ReelEngine | `Sources/ReelEngine/Demuxer.swift`, `PacketStore.swift`, `SeekExecutor.swift` | `Demuxer`, reader `MediaSource`, `InputFormatOptions`, `Packet`, seek landing |
+| ReelEngine | `Sources/ReelEngine/VTVideoDecoder.swift`, `SoftwareVideoDecoder.swift`, `+Native.swift` | VideoToolbox and libavcodec decode, raw fields and native YCbCr |
+| ReelEngine | `Sources/ReelEngine/VideoOutput.swift`, `VideoOutput+Overrides.swift` | `VideoOutput`, `PresentationOrderer`, color and display override seams |
+| ReelEngine | `Sources/ReelEngine/AudioDecoder.swift`, `AudioOutput.swift`, `AudioResampler.swift` | Audio decode and the renderer (silent unless the host enables output) |
+| ReelEngine | `Sources/ReelEngine/SubtitleDecoder.swift`, `SubtitleRenderer.swift`, `SubtitleTrackStore.swift` | `SubtitleTextEvent`, libass rendering, `SubtitleFonts` |
+| ReelEngine | `Sources/ReelEngine/BitmapSubtitles.swift`, `SubtitleCompositor.swift` | PGS, VobSub and DVB timelines, `SubtitleBitmap` compositing |
+| ReelEngine | `Sources/ReelEngine/ExternalSubtitleLoader.swift` | `ExternalSubtitleLoader.load` for `.srt`/`.ass`/`.vtt` sidecars (harness drops) |
+| ReelEngine | `Sources/ReelEngine/Deinterlacer.swift`, `HDRToneMapper.swift`, `DolbyVisionProbe.swift` | `FieldOrder`, GPU deinterlace, HDR tone mapping, Dolby Vision |
+| ReelEngine | `Sources/ReelEngine/ClipExporter.swift`, `FrameGrabber.swift`, `Thumbnail*.swift` | Stream-copy export, off-clock frames, keyframe thumbnails |
+| PsychoFrame | `Sources/PsychoFrame/PsychoFrame.swift` | `PsychoFrame.version`, `buildFlavor`, `PsychoFrameCapability`, `PsychoFrameConfiguration` |
+| PsychoFrame | `Sources/PsychoFrame/PsychoFrameController.swift` | `PsychoFrameController` (`@Observable`): load, play, pause, rate, volume, tracks |
+| PsychoFrame | `Sources/PsychoFrame/PsychoFrameController+Seeking.swift` | `seek(bySeconds:)`, `seekToKeyframe(direction:)`, `seekCoalesced(to:exact:)` |
+| PsychoFrame | `Sources/PsychoFrame/PsychoFrameController+FrameTap.swift` | `stepFrame(by:)`, `currentFrameSnapshot()`, `bufferedFrames(around:radius:)` |
+| PsychoFrame | `Sources/PsychoFrame/PsychoFrameController+Subtitles.swift` | `setLiveASSOverride`, `registerFonts`, `selectSubtitleTrack`, `setSubtitleVisibility` |
+| PsychoFrame | `Sources/PsychoFrame/PsychoFrameController+Viewport.swift`, `ViewportGeometry.swift` | `teardown()`, `CropMode`, `AspectMode`, `ViewportDisplayPolicy`, `ViewportTransform` |
+| PsychoFrame | `Sources/PsychoFrame/PsychoFrameViewport.swift`, `SubtitleOverlayHost.swift` | Chromeless SwiftUI viewport and SDR subtitle layer |
+| PsychoFrame | `Sources/PsychoFrame/PlaybackClock.swift`, `RationalTime.swift`, `VideoPacketIndex.swift` | `PlaybackClock.times(every:)`, exact PTS, frame and keyframe lookup |
+| PsychoFrame | `Sources/PsychoFrame/GOPRingBuffer.swift`, `TappedVideoFrame.swift`, `FrameCapture.swift` | GOP cache, zero-copy frame tap, `captureFrame(atMs:includeSubtitles:)` |
+| PsychoFrame | `Sources/PsychoFrame/VideoMetadata.swift`, `PlaybackTelemetry.swift`, `ColorOverride.swift` | `FrameMetadata`, `ActivePipelineInfo`, `PlaybackDiagnostics`, `ColorOverride` |
+| PsychoFrame | `Sources/PsychoFrame/PlaybackRange.swift`, `PlaybackComparison.swift`, `TimelineAudio.swift` | `playRange`, A/B source swap, external audio, peaks, step bursts |
+| PsychoFrame | `Sources/PsychoFrame/LiveASSEngine.swift`, `SubtitleTypes.swift`, `EmbeddedSubtitleStream.swift` | Per-player libass, `LiveASSSlot`, `RenderedSubtitleRect` |
+| PsychoFrame | `Sources/PsychoFrame/DVDTypes.swift`, `DVDSelection.swift`, `DVDSourceProvider.swift` | `DVDCatalog`, `DVDFolderResolver.resolve`, `ResolvedMediaSelection` |
+| PsychoFrame | `Sources/PsychoFrame/DVDTitleExporter.swift`, `LosslessClip.swift`, `MediaProber.swift` | `exportDVDTitleLossless`, `exportLosslessClip`, `PsychoFrameTools.probe` |
+| Harness | `Examples/PsychoFrameHarness/Package.swift`, `.swiftlint.yml` | Separate package (testing and inspection only), child lint config; root manifest never references it |
+| Harness | `.../Sources/PsychoFrameHarness/Entry.swift` | `Entry.main`: `--self-test`, `--smoke-test`, `--snapshot`, else the window |
+| Harness | `.../Sources/PsychoFrameHarness/HarnessApp.swift` | `HarnessApp`, `HarnessDelegate` (Open With, About), `HarnessCommands` menus |
+| Harness | `.../Sources/PsychoFrameHarness/Session.swift` | `Session`, `EngineOptions`, `InspectorTab`, DVD title, angle and export |
+| Harness | `.../Sources/PsychoFrameHarness/Workspace.swift`, `TransportBar.swift` | Stage, `Guides`, `HarnessGlass`, `TransportBar`, leaf `ClockReadout` and `Playhead` |
+| Harness | `.../Sources/PsychoFrameHarness/Inspector.swift` | Picture, Tracks, DVD and Telemetry panes |
+| Harness | `.../Sources/PsychoFrameHarness/Shortcuts.swift`, `SidecarSubtitle.swift` | `PlayerShortcut`, focus-safe `KeyRouter`, sidecar to ASS conversion |
+| Harness | `.../Sources/PsychoFrameHarness/Verification.swift`, `Snapshots.swift`, `Fixtures.swift` | Headless checks, offscreen snapshots, synthetic media |
+| scripts | `scripts/deps.sh`, `scripts/package-xcframework.sh` | Static arm64 FFmpeg and libass, `PsychoFrameDeps.xcframework` (do not edit casually) |
+| scripts | `scripts/prepare-release-manifest.sh` | Pins `.binaryTarget` URL and checksum for a release tag |
+| scripts | `scripts/upstream-triage.sh` | Monthly `sdusteric/reel` triage and the merge gate commands |
+| scripts | `scripts/package-harness-app.sh` | Builds `build/PsychoFrameHarness.app` (Info.plist, `.icns`, ad-hoc seal) |
+| scripts | `scripts/check.sh`, `accept.sh`, `bundle.sh`, `release.sh`, `shots.sh` | Upstream Reel app gates; skipped paths, not part of Psycho Frame |
+| Tests | `Tests/PsychoFrameTests/` | Swift Testing suites per feature; `SyntheticDVDFixture.swift` is shared with the harness |
+| Tests | `Tests/ReelCoreTests/`, `Tests/ReelEngineTests/` | Upstream suites; run ReelEngineTests only for engine changes |
+| Tests | `Tests/ReelTests/`, `Tests/ReelUITests/` | Upstream app tests, outside the manifest |

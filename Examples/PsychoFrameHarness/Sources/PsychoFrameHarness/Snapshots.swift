@@ -7,13 +7,22 @@ enum Snapshots {
         NSApp.setActivationPolicy(.prohibited)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for name in ["main", "inspect"] {
-            let session = Session(mock: true, inspecting: name == "inspect")
-            let view = Workspace(session: session).environment(\.colorScheme, .dark)
-                .environment(\.locale, Locale(identifier: "en_US")).frame(width: 1180, height: 720)
+        let size = CGSize(width: 1280, height: 780)
+        let scenes: [(name: String, inspecting: Bool, empty: Bool, tab: InspectorTab?)] = [
+            ("main", false, false, .picture), ("tracks", false, false, .tracks),
+            ("inspect", true, false, .telemetry), ("dvd", false, false, .dvd), ("empty", false, true, nil),
+        ]
+        for scene in scenes {
+            let session = Session(mock: true, inspecting: scene.inspecting, empty: scene.empty)
+            session.showInspector = scene.tab != nil
+            session.tab = scene.tab ?? .picture
+            session.guides = !scene.inspecting
+            session.boxes = !scene.inspecting
+            let view = Workspace(session: session).environment(\.colorScheme, .dark).environment(\.snapshotRendering, true)
+                .environment(\.locale, Locale(identifier: "en_US")).frame(width: size.width, height: size.height)
             let host = NSHostingView(rootView: view)
             host.appearance = NSApp.appearance
-            host.frame = CGRect(x: 0, y: 0, width: 1180, height: 720)
+            host.frame = CGRect(origin: .zero, size: size)
             host.layoutSubtreeIfNeeded()
             guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
                 throw HarnessError("Unable to allocate snapshot")
@@ -22,7 +31,7 @@ enum Snapshots {
             guard let png = bitmap.representation(using: .png, properties: [:]) else {
                 throw HarnessError("PNG encoding failed")
             }
-            let file = directory.appending(path: "harness-\(name)-dark.png")
+            let file = directory.appending(path: "harness-\(scene.name)-dark.png")
             try png.write(to: file, options: .atomic)
             print("\(file.lastPathComponent)  \(bitmap.pixelsWide) × \(bitmap.pixelsHigh)")
         }

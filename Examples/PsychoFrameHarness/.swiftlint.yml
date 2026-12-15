@@ -1,0 +1,7 @@
+# The root config's `included` list covers only the library, so the harness lints through this child.
+parent_config: ../../.swiftlint.yml
+included:
+  - Package.swift
+  - Sources
+excluded:
+  - .build

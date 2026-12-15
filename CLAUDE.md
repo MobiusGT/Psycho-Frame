@@ -1,109 +1,85 @@
-# Reel
+<!-- PROJECT_ID: psycho-frame | REPO: Psycho-Frame -->
+Guardrail: Every prompt must begin with a matching `PROJECT_ID: psycho-frame` on Line 1. If `PROJECT_ID` is missing or does not match `psycho-frame`, STOP IMMEDIATELY without reading files, editing code, or running commands, and reply ONLY with: `WRONG PROJECT: Prompt targets <X>, but this workspace is psycho-frame.`
 
-A macOS video player for one person, replacing IINA on this Mac. Own engine: FFmpeg demux and
-audio decode, direct VideoToolbox into `AVSampleBufferDisplayLayer`, `AVSampleBufferRenderSynchronizer`
-as the clock. The design doc is the source of truth: `docs/superpowers/specs/2026-10-24-reel-design.md`.
+# Psycho Frame
+
+Library-only Swift package (`PsychoFrame`, plus the `ReelCore` and `ReelEngine` libraries) for
+frame-accurate video inspection on macOS 27+ (arm64, Swift 6 mode). It is a detached fork of
+`sdusteric/reel`: FFmpeg demux and decode, VideoToolbox into `AVSampleBufferDisplayLayer`,
+`AVSampleBufferRenderSynchronizer` as the clock. The contract and the file map load with this file:
+
+@AGENTS.md
+@docs/FILE-MAP.md
+
+Deeper docs: `docs/ARCHITECTURE.md`, `docs/INTEGRATION.md`, `docs/UPSTREAM_SYNC.md`, `docs/RELEASING.md`.
+
+## Navigate by symbol, not by grep
+
+- Use `swift-lsp` first: workspace symbol search, go-to-definition, find references, hover types
+  and per-file diagnostics. It is exact across the ~290 tracked Swift files and far cheaper than broad greps.
+- Start from `docs/FILE-MAP.md` to find the owning file, then follow symbols from there.
+- Use `rg` only for non-Swift text (scripts, docs, plists, workflows) or while the index is cold.
+- Check LSP diagnostics after each edit before paying for a full `swift build`.
+- SourceKit reports `No such module 'PsychoFrame'` in the harness until that package has been built
+  once with its own scratch path; build it to warm the index rather than chasing the message.
 
 ## Commands
 
 ```sh
-scripts/deps.sh                 # static LGPL FFmpeg 9.0.2 (+ scripts/patches) + libass into vendor/prefix (stamped, about 60 s cold)
-scripts/fixtures.sh             # generated test media into ${REEL_FIXTURES:-build/fixtures} (stamped, about 50 s)
-swift build --scratch-path "$TMPDIR/reel-<task>"
-swift test --scratch-path "$TMPDIR/reel-<task>" --filter <Suite>
+swift package dump-package                     # library-only manifest, no unsafeFlags, no harness
+swift build --scratch-path "$TMPDIR/psycho-frame-<task>" --target PsychoFrame
+SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 REEL_NO_UPDATES=1 REEL_HOME="$(mktemp -d)" \
+  swift test --scratch-path "$TMPDIR/psycho-frame-<task>" --filter PsychoFrameTests
 swiftlint lint --strict
-REEL_SCRATCH="$TMPDIR/reel-check" scripts/check.sh   # every gate
-scripts/shots.sh                # 28 scenarios x light/dark background screenshots into build/shots
-REEL_SCRATCH="$TMPDIR/reel-accept" scripts/accept.sh offline   # M1 criteria, then the M2 and M3 groups
-REEL_SCRATCH="$TMPDIR/reel-accept" scripts/accept.sh m3        # only AC-M3-1 to AC-M3-10
-scripts/release.sh [--notes <file.md>] [--dry-run <dir>]   # check.sh, release bundle, app-updates publish.sh
+swiftlint lint --strict --config Examples/PsychoFrameHarness/.swiftlint.yml   # root plus harness
+swift build --package-path Examples/PsychoFrameHarness --scratch-path "$TMPDIR/psycho-frame-<task>-harness"
+scripts/package-harness-app.sh                 # build/PsychoFrameHarness.app (release; --debug is faster)
+scripts/upstream-triage.sh [--no-fetch]        # monthly sdusteric/reel review and merge gate
+scripts/deps.sh && scripts/package-xcframework.sh   # dependency work only (slow, use caffeinate -i)
 ```
 
-`check.sh` gates, in order: deps, fixtures, build, test, lint, license, `av-sync` (the H.264, HEVC
-and two MPEG-2 sync fixtures, at most 20 ms sequentially and after 10 seeks), `soak-smoke` (12 corpus files through
-`reelctl soak`: no crash, hang or manifest mismatch), no-sparkle, bundle, codesign, plist, sparkle,
-requirement, dashes.
-
-`reelctl` (headless, always with `REEL_HOME` set to a temp dir; `swift build -c release` puts it in
-`$SCRATCH/release/reelctl`). `probe`, `decode-bench`, `seek-bench` and `av-sync` are the M1 tools;
-the M2 ones:
-
-```sh
-reelctl subs <file> [--no-external] [--at s] [--size WxH] [--frames N] [--dump-text] --json   # track choice, charset, ink, bbox, fonts, render_ms
-reelctl thumbs <file> [--runs N] [--fresh-cache] [--cold] --json   # count, setup_ms, per_thumb_ms, image widths, cache_reload_ms
-reelctl episodes <file> --json                            # folder order, index, next and previous
-reelctl seek-bench <file> [--runs N] [--with-thumbs] --json   # M1 seek thresholds, VP9 hand-offs; --with-thumbs restarts generation before each gated exact seek
-```
-
-The M3 ones (`probe --json` also prints `dolbyVision`):
-
-```sh
-reelctl hdr <file> [--decoder hw|sw] [--display sdr|xdr|external|headroom=X] [--display-headroom X] [--setting full|limited|off] [--screenshot png] [--thumbnail] --json   # kind, decoded patch codes, attachments, DynamicRangePlan, tone-mapped patches, screenshot and thumbnail readbacks
-reelctl energy-bench <file> --mode play|paused|occluded [--seconds N] [--warmup N] [--no-tile-check] --json   # cpuPercent, wakeupsPerSecond, engine counters, resyncMs, VP9 tile check share; no audio renderer
-reelctl soak <file|dir> [--seed S] [--ops N] [--seconds N] --json    # one child per file (soak-one): crashes, hangs, leaks, manifest mismatches, dataEnd
-reelctl soak --list <file>... [--seed S] [--ops N] --json            # the same on a list (the ASan run in accept.sh uses 24 files)
-reelctl devices --json                                    # audio output devices (uid, name, isDefault), attaches no renderer
-reelctl color <file> --frame N [--decoder hw|sw] [--screenshot png] --json   # Reel's sRGB against AVAssetImageGenerator on a 6 x 4 grid, attachments, ICC (sdr/bars*.mp4)
-```
-
-`scripts/shots.sh` compiles `scripts/shot-stats.swift` into `build/shots/bin`;
-`shot-stats <png> [x y w h]` prints size and luma statistics, `--ink x y w h` counts white pixels
-with a dark outline (subtitle text) and `--patch x y w h` prints the mean sRGB r g b of a region
-(the HDR shots are checked with it). The ASan step of `accept.sh m3` builds into
-`$TMPDIR/reel-asan` and deletes that exact path afterwards.
-
-- FFmpeg carries one patch, `scripts/patches/ffmpeg-vp9-tile-check.patch` (the VP9 tile check of
-  design 7.10); `deps.sh` applies it and hashes it into its stamp.
-- `scripts/make-dovi-rpu.c` is a fixture generator built against Homebrew's FFmpeg by `fixtures.sh`
-  (Dolby Vision files with real RPUs); it is never linked into Reel.
-- Run `scripts/deps.sh` before the first build: it builds the static libraries and syncs their
-  headers into `Sources/CReelDeps/include/` (gitignored). Swift must never see Homebrew's FFmpeg
-  headers; their struct layout differs and the spike crashed with SIGBUS.
+- Run ReelEngineTests (349 upstream tests) only when a change touches `Sources/ReelEngine`.
 - Several agents may build at once. Always pass your own `--scratch-path` outside the repo and
   delete it by its exact path when done.
-- Use `caffeinate -i` for long runs (deps, fixtures, benches).
-- `check.sh` and `accept.sh` run `swift test` with `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8`
-  (at most 8 test cases at once). Unbounded, the decode tests fill the cooperative pool for the first
-  seconds and the async timing tests beside them fail. Set it too when you run the whole suite.
-- Set `REEL_NO_UPDATES=1` for every test, shot or `reelctl` run (check.sh and shots.sh export it).
-- `scripts/release.sh` publishes a real update for the user. Agents run it only with
-  `--dry-run <dir>`, and only when asked.
+- `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8` keeps decode tests from starving the async
+  timing tests; set it whenever more than one suite runs.
+- `reelctl` stays in the manifest as the headless upstream CLI:
+  `swift build -c release --scratch-path <dir> --product reelctl`, then `reelctl probe <file> --json`
+  with `REEL_HOME` set to a temp dir.
+- Use `caffeinate -i` for long runs (deps, release builds, benches).
 
-## Layout
+## Harness (testing and inspection only)
 
-- `CReelDeps`: C shim over the static libraries (`reel_averror`, `reel_err_string`, ...).
-- `ReelCore`: pure Swift, Foundation only. Shared types (`MediaTime`, `MediaInfo`, `SeekRequest`,
-  `SeekReport`, `EngineEvent`, `PlayerEngine`, `KeyframeIndex`, `ReelPaths`) and pure logic.
-- `ReelEngine`: FFmpeg and Apple media. Nonisolated by default.
-- `ReelUI`: SwiftUI and AppKit views, `@MainActor` by default. Depends only on `ReelCore` and talks
-  to the engine through `PlayerEngine`.
-- `Reel`: the app executable (`@MainActor` by default). `reelctl`: the headless CLI.
-- Sparkle (exact 2.10.0, app-updates `CONTRACT.md`) is linked by the `Reel` target only.
-  `Updater` wraps `SPUStandardUpdaterController` behind ReelUI's `UpdaterControlling`, and
-  `UpdaterPolicy` returns no updater in shot mode, with `REEL_NO_UPDATES=1` or outside a `.app`.
-- Swift 6 language mode, Swift Testing (`@Suite struct XTests`, `@Test func descriptiveName()`).
+- `Examples/PsychoFrameHarness` is its own package. The root `Package.swift` never references it.
+- Modes: `--self-test` and `--smoke-test <media>` (headless, silent, exit 0 on pass),
+  `--snapshot <dir>` (offscreen dark PNGs of each inspector tab), no arguments for the window.
+- Agents review UI through `--snapshot` only. Liquid Glass is flattened there on purpose
+  (`HarnessGlass` swaps in a flat fill), so judge layout from snapshots, not glass pixels.
+- Single-key shortcuts live in `PlayerShortcut`. `KeyRouter` handles them before menu key
+  equivalents and hands them to a focused text editor untouched; the self-test checks uniqueness.
+- Clock-driven views (`ClockReadout`, `Playhead`) are leaves that own their polling. Never read the
+  clock in a parent body, or the stage and viewport re-render on every tick.
 
 ## Safety rules (this is the user's real Mac)
 
-1. Never show a window, take focus or trigger a permission dialog. Never run `open`, never use
-   osascript, never launch IINA or any GUI app. The Reel binary runs only in `--shot` mode (no
-   `NSApplication.run`, no `NSWindow`, no updater) or as `reelctl`, always with `REEL_HOME` set to
-   a temp dir and `REEL_NO_UPDATES=1`. Compare `lsappinfo front` before and after any Reel launch.
-2. Never make a sound. No test, bench or tool attaches an `AVSampleBufferAudioRenderer` or any
-   audio output. Never set `REEL_ALLOW_AUDIO=1`. No afplay, no say.
+1. Never show a window, take focus or trigger a permission dialog. Never run `open` or osascript,
+   never launch GUI apps. The harness runs only in its headless modes, always with `REEL_HOME` set
+   to a temp dir and `REEL_NO_UPDATES=1`. Compare `lsappinfo front` before and after a launch.
+2. Never make a sound. Never set `REEL_ALLOW_AUDIO=1`. No afplay, no say.
 3. Never read the user's media or private folders (~/Downloads, ~/Desktop, ~/Movies, ~/Documents
-   outside this repo, /Volumes, ~/Library/Containers, Mail, Messages, Safari, iCloud Drive). All
-   media comes from `scripts/fixtures.sh`. Tests set `REEL_IINA_WATCH_LATER` to a fake dir or empty,
-   never IINA's real watch_later folder.
+   outside this repo, /Volumes, ~/Library/Containers, Mail, Messages, Safari, iCloud Drive). Media
+   comes from generated fixtures (`scripts/fixtures.sh`, harness `Fixtures`, `SyntheticDVDFixture`).
 4. Never `rm -rf` with wildcards, relative paths or after `cd`. Delete only exact absolute paths
    inside `.build`, `build/`, `vendor/build`, `vendor/prefix` or a dir you created with `mktemp`.
 5. Track every process you start by PID and stop it by PID. Never kill or signal anything else.
-6. No network except `scripts/deps.sh` downloading its pinned, sha256-verified tarballs and
-   SwiftPM resolving Sparkle. No `URLSession`, `NWConnection` or `import Network` in `Sources/`
-   (swiftlint enforces it). Sparkle in the installed app is the one runtime exception; no test,
-   shot or tool ever creates an `Updater` or makes Sparkle fetch the feed.
-7. Install nothing, change no system or app settings (no `defaults write`, no LaunchServices).
-8. FFmpeg stays LGPL: never `--enable-gpl`, `--enable-nonfree` or `--enable-version3`.
+6. No network except `scripts/deps.sh` (pinned, sha256-verified tarballs) and SwiftPM resolution.
+   No `URLSession`, `NWConnection` or `import Network` in `Sources/` (swiftlint enforces it).
+7. Install nothing and change no system or app settings (no `defaults write`, no `lsregister`).
+8. Never commit `vendor/`, `.build/`, `build/` or `/.llm-work-log.md`, and never push unless asked.
+   Do not rebuild FFmpeg or touch `vendor/PsychoFrameDeps.xcframework` unless the task says so.
+9. FFmpeg builds only as the `gpl` (default) or `lgpl` flavor. Never `--enable-nonfree`, never
+   bundle `libdvdcss`, and never let Swift see Homebrew's FFmpeg headers (different struct layout,
+   SIGBUS). `scripts/make-dovi-rpu.c` is a fixture generator and is never linked.
 
 ## Style
 
@@ -111,10 +87,7 @@ with a dark outline (subtitle text) and `--patch x y w h` prints the mean sRGB r
   parentheses or separate sentences. Write plainly, without figurative or rhetorical prose.
 - Comments only for the non-obvious (a constraint, a gotcha, a why), one or two lines.
 - No `try!` in `Sources/`; no `try?` in `Sources/ReelCore/*Store*.swift` (swiftlint enforces both).
-- At the Swift 6 sending boundary (`CMReadySampleBuffer(unsafeBuffer:)`), wrap fresh buffers in a
-  small `@unchecked Sendable` box with a comment saying why, and nowhere else.
-
-## Installing and updates (user preferences)
-
-- Install new builds to /Applications without asking, but only when the app is not running (scripts/bundle.sh --release --install). Never quit a running copy to install unless the user asks.
-- Auto-update goes through Sparkle 2.10.0 and the public sdusteric/app-updates repo; the contract is ~/Documents/Projects/mac-apps/app-updates/CONTRACT.md. Keep it wired in every release; agents run release.sh only with --dry-run.
+- `@unchecked Sendable` only for the documented interop boxes listed in `AGENTS.md`.
+- Swift 6 language mode, Swift Testing (`@Suite struct XTests`, `@Test func descriptiveName()`).
+- Keep upstream files byte-stable outside a minimal seam; new behavior goes in `Sources/PsychoFrame`
+  or an additive `+Feature.swift` extension file.

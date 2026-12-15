@@ -32,6 +32,20 @@
 - Sparkle dependencies in `Package.swift` / `Package.resolved`
 - App packaging, signing, screenshot, and release automation (`scripts/bundle.sh`, `scripts/release.sh`, `scripts/shots.sh`, `scripts/check-signing.sh`, `resources/`)
 
+## Monthly Cadence
+
+Run one sync in the first week of every month, even when upstream looks quiet:
+
+1. `git fetch upstream`, then `git switch -c sync/upstream-YYYY-MM-DD main`.
+2. Run `scripts/upstream-triage.sh` (`--no-fetch` offline). It stops if the last Sync Log SHA
+   is no longer an ancestor of `upstream/main`; resolve that before anything else.
+3. Triage each printed commit as Adopt, Adapt or Skip (workflow step 3), seam overlaps first.
+4. Apply path-scoped changes only (workflow step 4) and run the printed merge gate until it passes. Lint the
+   harness with `swiftlint lint --strict --config Examples/PsychoFrameHarness/.swiftlint.yml`, because the
+   root config (and the printed harness lint line) skips `Examples/`.
+5. Append a Sync Log row with the full upstream tip SHA, even when every commit was skipped, so the
+   next month starts from the new high-water mark. Add a work-log row and merge locally; push only when asked.
+
 ## Path-Filtered AI Triage Sync Workflow
 
 Do **not** run a raw `git merge upstream/main`: upstream commits frequently touch `ReelUI`, the `Reel` app target, `Package.swift` (Sparkle), and release scripts that Psycho Frame intentionally excludes.
