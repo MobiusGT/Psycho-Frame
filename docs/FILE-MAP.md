@@ -34,7 +34,8 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | Harness | `.../Sources/PsychoFrameHarness/Entry.swift` | `Entry.main`: `--self-test`, `--smoke-test`, `--snapshot`, else the window |
 | Harness | `.../Sources/PsychoFrameHarness/HarnessApp.swift` | `HarnessApp`, `HarnessDelegate` (Open With, About), `HarnessCommands` menus |
 | Harness | `.../Sources/PsychoFrameHarness/Session.swift` | `Session`, `EngineOptions`, `InspectorTab`, DVD title, angle and export |
-| Harness | `.../Sources/PsychoFrameHarness/Workspace.swift`, `TransportBar.swift` | Stage, `Guides`, `HarnessGlass`, `TransportBar`, leaf `ClockReadout` and `Playhead` |
+| Harness | `.../Sources/PsychoFrameHarness/Workspace.swift`, `TopBar.swift`, `TransportBar.swift` | Stage, `Guides`, `HarnessGlass`, docked `TopBar`, `TransportBar`, leaf `ClockReadout` and `Playhead` |
+| Harness | `.../Sources/PsychoFrameHarness/HoverHelp.swift`, `PillPicker.swift`, `HelpCatalog.swift` | `hoverHelp(_:)`, `HoverHelpCenter` and overlay, per-option `PillPicker`, every `HoverTip` text |
 | Harness | `.../Sources/PsychoFrameHarness/Inspector.swift` | Picture, Tracks, DVD and Telemetry panes |
 | Harness | `.../Sources/PsychoFrameHarness/Shortcuts.swift`, `SidecarSubtitle.swift` | `PlayerShortcut`, focus-safe `KeyRouter`, sidecar to ASS conversion |
 | Harness | `.../Sources/PsychoFrameHarness/Verification.swift`, `Snapshots.swift`, `Fixtures.swift` | Headless checks, offscreen snapshots, synthetic media |

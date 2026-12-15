@@ -8,11 +8,8 @@ struct Inspector: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Picker("Inspector section", selection: $session.tab) {
-                    ForEach(InspectorTab.allCases) { Text($0.title).help($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                PillPicker(label: "Inspector section", selection: $session.tab,
+                           options: InspectorTab.allCases.map { PillOption($0, $0.title, .tab($0)) })
                 if session.busy || session.loading { ProgressView().controlSize(.small) }
             }
             .padding(.horizontal, 14)
@@ -43,6 +40,19 @@ private struct Footnote: View {
     }
 }
 
+/// A labeled picker with a hover tip per option. The fixed width lines up the pickers in a section.
+private struct PillRow<Value: Hashable>: View {
+    let label: String
+    let selection: Binding<Value>
+    let options: [PillOption<Value>]
+
+    var body: some View {
+        LabeledContent(label) {
+            PillPicker(label: label, selection: selection, options: options, width: 188)
+        }
+    }
+}
+
 // MARK: Picture and geometry
 
 private struct PicturePane: View {
@@ -52,35 +62,38 @@ private struct PicturePane: View {
     var body: some View {
         Form {
             Section("Decode") {
-                Picker("Decoder", selection: Binding(get: { session.options.decoder }, set: { decoder in
+                PillRow(label: "Decoder", selection: Binding(get: { session.options.decoder }, set: { decoder in
                     var options = session.options
                     options.decoder = decoder
                     session.configure(options)
-                })) {
-                    Text("Automatic").tag(DecoderPolicy.automatic)
-                    Text("Raw software").tag(DecoderPolicy.forceSoftwareRaw)
-                }
-                Toggle("Deinterlace", isOn: Binding(get: { player.deinterlaceMode == .automatic }, set: { on in
+                }), options: [
+                    PillOption(DecoderPolicy.automatic, "Automatic", .decoderAutomatic),
+                    PillOption(DecoderPolicy.forceSoftwareRaw, "Raw Software", .decoderRaw),
+                ])
+                PillRow(label: "Deinterlace", selection: Binding(get: { player.deinterlaceMode == .automatic }, set: { on in
                     if on != (player.deinterlaceMode == .automatic) { session.toggleDeinterlace() }
-                }))
+                }), options: [
+                    PillOption(false, "Off", .deinterlaceOff),
+                    PillOption(true, "Automatic", .deinterlaceAutomatic),
+                ])
                 .disabled(!session.loaded || session.rawDecode)
                 if session.rawDecode {
                     Footnote("Raw software decode keeps both fields and native YCbCr samples, so deinterlacing is off.")
                 }
             }
             Section("Geometry") {
-                Picker("Crop", selection: $player.viewportDisplayPolicy.cropMode) {
-                    Text("Container crop").tag(CropMode.containerCrop)
-                    Text("Raw coded").tag(CropMode.rawCoded)
-                }
-                Picker("Aspect", selection: $player.viewportDisplayPolicy.aspectMode) {
-                    Text("Display DAR").tag(AspectMode.displayDAR)
-                    Text("Storage PAR").tag(AspectMode.storagePAR)
-                }
-                Picker("Scaling", selection: $player.viewportDisplayPolicy.scalingFilter) {
-                    Text("Linear").tag(ScalingFilter.linear)
-                    Text("Nearest").tag(ScalingFilter.nearest)
-                }
+                PillRow(label: "Crop", selection: $player.viewportDisplayPolicy.cropMode, options: [
+                    PillOption(CropMode.containerCrop, "Container Crop", .cropContainer),
+                    PillOption(CropMode.rawCoded, "Raw Coded", .cropRaw),
+                ])
+                PillRow(label: "Aspect", selection: $player.viewportDisplayPolicy.aspectMode, options: [
+                    PillOption(AspectMode.displayDAR, "Display DAR", .aspectDisplay),
+                    PillOption(AspectMode.storagePAR, "Storage PAR", .aspectStorage),
+                ])
+                PillRow(label: "Scaling", selection: $player.viewportDisplayPolicy.scalingFilter, options: [
+                    PillOption(ScalingFilter.linear, "Linear", .scalingLinear),
+                    PillOption(ScalingFilter.nearest, "Nearest", .scalingNearest),
+                ])
             }
             Section {
                 LabeledContent("Zoom") {
@@ -91,15 +104,18 @@ private struct PicturePane: View {
                             .frame(width: 40, alignment: .trailing)
                     }
                 }
+                .hoverHelp(.zoom)
                 let size = player.videoContentRect.size
                 Slider(value: $player.viewportTransform.pan.x, in: -max(1, size.width / 2)...max(1, size.width / 2)) {
                     Text("Pan X")
                 }
                 .disabled(player.viewportTransform.zoom <= 1)
+                .hoverHelp(.panX)
                 Slider(value: $player.viewportTransform.pan.y, in: -max(1, size.height / 2)...max(1, size.height / 2)) {
                     Text("Pan Y")
                 }
                 .disabled(player.viewportTransform.zoom <= 1)
+                .hoverHelp(.panY)
             } header: {
                 HStack {
                     Text("Zoom")
@@ -107,19 +123,63 @@ private struct PicturePane: View {
                     Button("Reset") { session.resetZoom() }
                         .buttonStyle(.link)
                         .disabled(player.viewportTransform == .identity)
+                        .hoverHelp(.zoomReset)
                 }
             }
-            Section("Color") {
-                Picker("Override", selection: $player.colorOverride) {
-                    Text("Source").tag(ColorOverride?.none)
-                    Text("BT.601 limited").tag(Optional(ColorOverride(matrix: .bt601, range: .limited)))
-                    Text("BT.709 limited").tag(Optional(ColorOverride(primaries: .bt709, transfer: .bt709, matrix: .bt709, range: .limited)))
-                    Text("BT.709 full").tag(Optional(ColorOverride(primaries: .bt709, transfer: .bt709, matrix: .bt709, range: .full)))
-                    Text("BT.2020 PQ").tag(Optional(ColorOverride(primaries: .bt2020, transfer: .pq, matrix: .bt2020)))
-                }
+            ColorSection(player: player)
                 .disabled(!session.loaded)
+        }
+    }
+}
+
+/// Per-field VUI overrides. Each field falls back to the stream's own tag while it is Auto.
+private struct ColorSection: View {
+    @Bindable var player: PsychoFrameController
+
+    var body: some View {
+        Section {
+            PillRow(label: "Primaries", selection: field(\.primaries), options: [
+                PillOption(ColorOverride.Primaries?.none, "Auto", .primariesAuto),
+                PillOption(ColorOverride.Primaries.smpte170m, "601", .primaries601),
+                PillOption(ColorOverride.Primaries.bt709, "709", .primaries709),
+                PillOption(ColorOverride.Primaries.bt2020, "2020", .primaries2020),
+            ])
+            PillRow(label: "Matrix", selection: field(\.matrix), options: [
+                PillOption(ColorOverride.Matrix?.none, "Auto", .matrixAuto),
+                PillOption(ColorOverride.Matrix.bt601, "601", .matrix601),
+                PillOption(ColorOverride.Matrix.bt709, "709", .matrix709),
+                PillOption(ColorOverride.Matrix.bt2020, "2020", .matrix2020),
+            ])
+            PillRow(label: "Transfer", selection: field(\.transfer), options: [
+                PillOption(ColorOverride.Transfer?.none, "Auto", .transferAuto),
+                PillOption(ColorOverride.Transfer.bt709, "709", .transfer709),
+                PillOption(ColorOverride.Transfer.pq, "PQ", .transferPQ),
+                PillOption(ColorOverride.Transfer.hlg, "HLG", .transferHLG),
+            ])
+            PillRow(label: "Range", selection: field(\.range), options: [
+                PillOption(ColorMetadata.Range?.none, "Auto", .rangeAuto),
+                PillOption(ColorMetadata.Range.limited, "Limited", .rangeLimited),
+                PillOption(ColorMetadata.Range.full, "Full", .rangeFull),
+            ])
+            Footnote("Overrides change only how frames are converted for display. Nothing is re-encoded.")
+        } header: {
+            HStack {
+                Text("Color")
+                Spacer()
+                Button("Reset") { player.colorOverride = nil }
+                    .buttonStyle(.link)
+                    .disabled(player.colorOverride == nil)
+                    .hoverHelp(.colorReset)
             }
         }
+    }
+
+    private func field<Field: Hashable>(_ key: WritableKeyPath<ColorOverride, Field?>) -> Binding<Field?> {
+        Binding(get: { player.colorOverride?[keyPath: key] ?? nil }, set: { value in
+            var override = player.colorOverride ?? ColorOverride()
+            override[keyPath: key] = value
+            player.colorOverride = override.isEmpty ? nil : override
+        })
     }
 }
 
@@ -141,19 +201,24 @@ private struct TracksPane: View {
                         Text("#\(track.id)  \(track.language ?? "und")  \(track.codec)").tag(Optional(track.id))
                     }
                 }
+                .hoverHelp(.audioTrack)
                 LabeledContent("External") {
                     if let external = player.externalAudioSource {
                         Button("Detach") { session.perform { try await player.attachExternalAudio(nil) } }
-                            .help(external.url.lastPathComponent)
+                            .hoverHelp(.detachAudio(external.url.lastPathComponent))
                     } else {
                         Button("Attach…") { session.choose(.audio) }
+                            .hoverHelp(.attachAudio)
                     }
                 }
                 Toggle("60 ms step audio", isOn: option(\.stepAudio))
+                    .hoverHelp(.stepAudio)
                 if let peak = session.burstPeak {
                     LabeledContent("Last burst peak", value: peak, format: .percent.precision(.fractionLength(1)))
+                        .hoverHelp(.burstPeak)
                 }
                 Toggle("Timeline waveform", isOn: option(\.waveform))
+                    .hoverHelp(.waveform)
                 Footnote("The waveform decodes the active audio track in the background.")
             }
             Section("Embedded Subtitles") {
@@ -167,22 +232,25 @@ private struct TracksPane: View {
                         }
                     }
                 }
+                .hoverHelp(.subtitleTrack)
                 Toggle("Show embedded", isOn: Binding(get: { player.embeddedSubtitlesVisible }, set: { visible in
                     session.background { await player.setSubtitleVisibility(embedded: visible, liveOverride: player.liveASSOverrideVisible) }
                 }))
+                .hoverHelp(.showEmbedded)
             }
             Section("Live ASS A/B") {
                 Toggle("Show live ASS", isOn: Binding(get: { player.liveASSOverrideVisible }, set: { visible in
                     session.background { await player.setSubtitleVisibility(embedded: player.embeddedSubtitlesVisible, liveOverride: visible) }
                 }))
-                Picker("Active slot", selection: Binding(get: { slot }, set: { selection in
+                .hoverHelp(.showLiveASS)
+                PillRow(label: "Active slot", selection: Binding(get: { slot }, set: { selection in
                     session.background { await player.setActiveLiveASSSlot(selection) }
-                })) {
-                    Text("A  Primary").tag(LiveASSSlot.primary)
-                    Text("B  Secondary").tag(LiveASSSlot.secondary)
-                }
-                .pickerStyle(.segmented)
+                }), options: [
+                    PillOption(LiveASSSlot.primary, "A  Primary", .slotPrimary),
+                    PillOption(LiveASSSlot.secondary, "B  Secondary", .slotSecondary),
+                ])
                 LabeledContent("Installed", value: session.slotSources[slot] ?? (session.installed[slot] == nil ? "Empty" : "Edited script"))
+                    .hoverHelp(.installedScript)
                 TextEditor(text: Binding(get: { session.scripts[slot] ?? "" }, set: { session.scripts[slot] = $0 }))
                     .font(.caption.monospaced())
                     .scrollContentBackground(.hidden)
@@ -192,11 +260,13 @@ private struct TracksPane: View {
                     .accessibilityLabel("ASS script for the active slot")
                 HStack {
                     Button("Apply") { session.applyScript(slot) }
+                        .hoverHelp(.applyScript)
                     Button("Remove") { session.removeScript(slot) }
                         .disabled(session.installed[slot] == nil)
+                        .hoverHelp(.removeScript)
                     Spacer()
                     Button("Load File…") { session.choose(.subtitle) }
-                        .help("Load .ass, .ssa, .srt or .vtt into the active slot. You can also drop the file on the video.")
+                        .hoverHelp(.loadSubtitle)
                 }
                 .disabled(!session.loaded || session.mock)
             }
@@ -208,13 +278,18 @@ private struct TracksPane: View {
                 }
                 HStack {
                     Button("Add Fonts…") { session.choose(.fonts) }
-                    Button("Clear") { session.clearFonts() }.disabled(session.fonts.isEmpty)
+                        .hoverHelp(.loadFonts)
+                    Button("Clear") { session.clearFonts() }
+                        .disabled(session.fonts.isEmpty)
+                        .hoverHelp(.clearFonts)
                 }
                 .disabled(session.mock)
             }
             Section("Overlays") {
                 Toggle("Safe areas", isOn: $session.guides)
+                    .hoverHelp(.safeAreas)
                 Toggle("Subtitle bounds", isOn: $session.boxes)
+                    .hoverHelp(.subtitleBounds)
                 Footnote("93% action-safe (white) and 90% title-safe (cyan). Overlapping subtitle boxes turn red. G toggles both.")
             }
         }
@@ -244,6 +319,7 @@ private struct DiscPane: View {
                     LabeledContent("Volume", value: catalog.volumeIdentifier ?? "Untitled")
                     LabeledContent("Titles", value: "\(catalog.titles.count(where: { !$0.isStub })) playable of \(catalog.titles.count)")
                     LabeledContent("libdvdcss", value: catalog.dvdCSSAvailable ? "Available" : "Not installed")
+                        .hoverHelp(.dvdCSS)
                 }
                 Section("Title") {
                     Picker("Title", selection: Binding(get: { title.id }, set: { session.selectTitle($0) })) {
@@ -253,10 +329,12 @@ private struct DiscPane: View {
                                 .disabled(item.isStub)
                         }
                     }
+                    .hoverHelp(.dvdTitle)
                     Picker("Angle", selection: Binding(get: { session.angle }, set: { session.selectAngle($0) })) {
                         ForEach(1...max(1, title.angleCount), id: \.self) { Text("Angle \($0)").tag($0) }
                     }
                     .disabled(title.angleCount < 2)
+                    .hoverHelp(.dvdAngle)
                     LabeledContent("Video", value: "\(title.videoStandard.rawValue.uppercased())  \(Int(title.codedSize.width)) × \(Int(title.codedSize.height))  \(title.aspectRatio.num):\(title.aspectRatio.den)")
                     LabeledContent("Streams", value: "\(title.audioTracks.count) audio, \(title.subtitleTracks.count) subtitle")
                 }
@@ -275,26 +353,29 @@ private struct DiscPane: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help("Seek to chapter \(chapter.index)")
+                        .hoverHelp(.chapter(chapter.index, at: Timecode.short(chapter.startTime.milliseconds / 1_000)))
                     }
                 }
                 Section("Lossless MKV Export") {
-                    Picker("Range", selection: $wholeTitle) {
-                        Text("Whole title").tag(true)
-                        Text("Chapters").tag(false)
-                    }
-                    .pickerStyle(.segmented)
+                    PillRow(label: "Range", selection: $wholeTitle, options: [
+                        PillOption(true, "Whole Title", .exportWhole),
+                        PillOption(false, "Chapters", .exportChapters),
+                    ])
                     if !wholeTitle {
                         Stepper("From chapter \(first)", value: $first, in: 1...max(1, last))
+                            .hoverHelp(.exportBounds)
                         Stepper("To chapter \(last)", value: $last, in: first...max(first, title.chapters.count))
+                            .hoverHelp(.exportBounds)
                     }
                     if let progress = session.exportProgress {
                         HStack {
                             ProgressView(value: progress)
                             Button("Cancel") { session.cancelExport() }
+                                .hoverHelp(.cancelExport)
                         }
                     } else {
                         Button("Export MKV…") { session.exportTitle(chapters: wholeTitle ? nil : first...last) }
+                            .hoverHelp(.exportMKV)
                     }
                     Footnote("Stream copy without re-encoding: MPEG-2 with RFF flags, every audio stream, VobSub with its palette, and chapters.")
                 }
@@ -310,6 +391,7 @@ private struct DiscPane: View {
                 Text("Open a VIDEO_TS folder, a UDF disc image or paired IFO, BUP and VOB files to browse titles, angles and chapters.")
             } actions: {
                 Button("Open DVD Folder or ISO…") { session.choose(.disc) }
+                    .hoverHelp(.openDVD)
             }
             .frame(maxHeight: .infinity)
         }
@@ -336,7 +418,9 @@ private struct TelemetryPane: View {
                 InspectionTools(session: session)
                 Section("Build") {
                     LabeledContent("PsychoFrame", value: PsychoFrame.version)
+                        .hoverHelp(.libraryVersion)
                     LabeledContent("FFmpeg flavor", value: PsychoFrame.buildFlavor.rawValue.uppercased())
+                        .hoverHelp(.ffmpegFlavor)
                 }
             }
         }
@@ -351,40 +435,41 @@ private struct LiveTelemetry: View {
     var body: some View {
         let sample = mock ? Sample(raw: raw) : Sample(player)
         Section("Pipeline") {
-            row("Decoder", sample.decoder)
-            row("Path", sample.path)
-            row("Coded size", sample.size)
-            row("Pixel format", sample.pixelFormat)
+            row("Decoder", sample.decoder, .decoderName)
+            row("Path", sample.path, .decodePath)
+            row("Coded size", sample.size, .codedSize)
+            row("Pixel format", sample.pixelFormat, .pixelFormat)
         }
         Section("Colorimetry") {
-            row("Dynamic range", sample.range)
-            row("Primaries", sample.primaries)
-            row("Transfer", sample.transfer)
-            row("Matrix", sample.matrix)
-            row("Range and depth", sample.depth)
+            row("Dynamic range", sample.range, .dynamicRange)
+            row("Primaries", sample.primaries, .framePrimaries)
+            row("Transfer", sample.transfer, .frameTransfer)
+            row("Matrix", sample.matrix, .frameMatrix)
+            row("Range and depth", sample.depth, .rangeDepth)
         }
         Section("Frame") {
-            row("PTS", sample.pts)
-            row("Picture type", sample.pictureType)
-            row("Field order", sample.fieldOrder)
-            row("Repeat pict", sample.repeatPict)
+            row("PTS", sample.pts, .pts)
+            row("Picture type", sample.pictureType, .pictureType)
+            row("Field order", sample.fieldOrder, .fieldOrder)
+            row("Repeat pict", sample.repeatPict, .repeatPict)
         }
         Section("Performance") {
-            row("Effective rate", sample.fps)
-            row("Decode time", sample.decodeTime)
-            row("Dropped frames", sample.drops)
-            row("A/V offset", sample.sync)
+            row("Effective rate", sample.fps, .effectiveRate)
+            row("Decode time", sample.decodeTime, .decodeTime)
+            row("Dropped frames", sample.drops, .droppedFrames)
+            row("A/V offset", sample.sync, .avOffset)
         }
         Section("GOP Ring Buffer") {
-            row("Frames", sample.ringFrames)
-            row("Memory", sample.ringBytes)
+            row("Frames", sample.ringFrames, .ringFrames)
+            row("Memory", sample.ringBytes, .ringMemory)
         }
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
+    private func row(_ label: String, _ value: String, _ tip: HoverTip) -> some View {
         LabeledContent(label) {
             Text(value).monospacedDigit().textSelection(.enabled).lineLimit(1).truncationMode(.middle)
         }
+        .hoverHelp(tip)
     }
 }
 
@@ -489,8 +574,10 @@ private struct InspectionTools: View {
                     field("Pre-roll", $lead)
                 }
             }
+            .hoverHelp(.abRange)
             HStack {
                 Toggle("Loop", isOn: $loop)
+                    .hoverHelp(.abLoop)
                 Spacer()
                 Button("Play A-B") {
                     session.perform {
@@ -498,13 +585,16 @@ private struct InspectionTools: View {
                     }
                 }
                 .disabled(a < 0 || b <= a || lead < 0)
+                .hoverHelp(.playAB)
             }
         }
         .disabled(!session.loaded || session.mock)
         Section("Off-Clock Capture") {
             LabeledContent("Position (ms)") { field("Position", $milliseconds) }
+                .hoverHelp(.capturePosition)
             HStack {
                 Toggle("Include subtitles", isOn: $subtitles)
+                    .hoverHelp(.captureSubtitles)
                 Spacer()
                 Button("Capture") {
                     session.perform {
@@ -512,6 +602,7 @@ private struct InspectionTools: View {
                     }
                 }
                 .disabled(milliseconds < 0)
+                .hoverHelp(.capture)
             }
             Footnote("Captures without moving the playback clock.")
         }
@@ -519,6 +610,7 @@ private struct InspectionTools: View {
         Section("Self-Test") {
             Button("Run Automated Self-Test") { session.runTests() }
                 .disabled(session.testing)
+                .hoverHelp(.selfTest)
             if !session.testStatus.isEmpty {
                 Text(session.testStatus).font(.caption.monospaced()).textSelection(.enabled)
             }

@@ -2,26 +2,34 @@ import AppKit
 import PsychoFrame
 import SwiftUI
 
-/// Video-first window: a black stage with the viewport, floating glass transport and an
-/// optional floating inspector panel that narrows the stage instead of covering the picture.
+/// Video-first window: one docked top bar over a black stage with the viewport and floating glass
+/// transport, plus an optional floating inspector panel that narrows the stage instead of covering
+/// the picture. Hover tips draw in one window-level overlay, so no scroll view or panel clips them.
 struct Workspace: View {
     @Bindable var session: Session
+    @State private var hoverHelp = HoverHelpCenter()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 0) {
-            Stage(session: session)
-            if session.showInspector {
-                Inspector(session: session)
-                    .frame(width: 340)
-                    .padding([.top, .bottom, .trailing], 8)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-                    .zIndex(1)
+        VStack(spacing: 0) {
+            TopBar(session: session)
+            HStack(spacing: 0) {
+                Stage(session: session)
+                if session.showInspector {
+                    Inspector(session: session)
+                        .frame(width: 340)
+                        .padding([.top, .bottom, .trailing], 8)
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                        .zIndex(1)
+                }
             }
         }
         .background { Color.black.ignoresSafeArea() }
-        .toolbar { HarnessToolbar(session: session) }
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        // The bar takes the hidden title bar strip; the window buttons sit on its leading inset.
+        .ignoresSafeArea(.container, edges: .top)
+        .coordinateSpace(.named(HoverHelpCenter.space))
+        .overlay { HoverHelpOverlay(center: hoverHelp) }
+        .environment(hoverHelp)
         .disabled(session.testing)
         .alert("PsychoFrame error", isPresented: Binding(get: { session.error != nil }, set: { if !$0 { session.error = nil } })) {
             Button("OK") { session.error = nil }
@@ -32,43 +40,10 @@ struct Workspace: View {
     }
 }
 
-private struct HarnessToolbar: ToolbarContent {
-    @Bindable var session: Session
-
-    var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            Menu {
-                Button("Open Media…", systemImage: "film") { session.choose(.media) }
-                Button("Open DVD Folder or ISO…", systemImage: "opticaldisc") { session.choose(.disc) }
-                Divider()
-                Button("Load Subtitle File…", systemImage: "captions.bubble") { session.choose(.subtitle) }
-                    .disabled(!session.loaded || session.mock)
-            } label: {
-                Label("Open", systemImage: "folder")
-            } primaryAction: {
-                session.choose(.media)
-            }
-            .help("Open media (Command-O). Hold for DVD and subtitle files.")
-        }
-        ToolbarSpacer(.fixed)
-        ToolbarItemGroup(placement: .primaryAction) {
-            Toggle(isOn: Binding(get: { session.overlaysVisible }, set: { _ in session.toggleOverlays() })) {
-                Label("Safe Area and Subtitle Bounds", systemImage: "viewfinder")
-            }
-            .help("Safe area and subtitle bounds overlay (G)")
-            Toggle(isOn: Binding(get: { session.showInspector }, set: { show in
-                withAnimation(.smooth(duration: 0.45)) { session.showInspector = show }
-            })) {
-                Label("Inspector", systemImage: "sidebar.trailing")
-            }
-            .help("Show or hide the inspector (Command-I)")
-        }
-    }
-}
-
 /// The black canvas. Only this view reads play state, so the viewport never re-renders on ticks.
 private struct Stage: View {
     let session: Session
+    @Environment(HoverHelpCenter.self) private var hoverHelp: HoverHelpCenter?
     @State private var targeted = false
     @State private var idle = false
     @State private var idleTimer = IdleTimer()
@@ -119,6 +94,10 @@ private struct Stage: View {
             idleTimer.restart { idle = true }
         }
         .animation(.easeOut(duration: 0.25), value: chromeHidden)
+        .onChange(of: chromeHidden) { _, hidden in
+            // A transport tip must not outlive the transport it explains.
+            if hidden { hoverHelp?.dismiss() }
+        }
     }
 }
 
@@ -171,19 +150,13 @@ private struct EmptyStage: View {
             Text("Video files, a VIDEO_TS folder, a UDF disc image or paired IFO, BUP and VOB files. "
                  + "Drop .ass, .srt or .vtt on a playing video to load the active live slot.")
         } actions: {
-            VStack(spacing: 16) {
-                HStack(spacing: 12) {
-                    Button("Open Media…") { session.choose(.media) }
-                        .buttonStyle(.borderedProminent)
-                    Button("Open DVD…") { session.choose(.disc) }
-                        .buttonStyle(.bordered)
-                }
-                Text(HarnessDelegate.purpose)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .overlay { Capsule().strokeBorder(.tertiary) }
+            HStack(spacing: 12) {
+                Button("Open Media…") { session.choose(.media) }
+                    .buttonStyle(.borderedProminent)
+                    .hoverHelp(.openMedia)
+                Button("Open DVD…") { session.choose(.disc) }
+                    .buttonStyle(.bordered)
+                    .hoverHelp(.openDVD)
             }
         }
         .frame(maxWidth: 520)

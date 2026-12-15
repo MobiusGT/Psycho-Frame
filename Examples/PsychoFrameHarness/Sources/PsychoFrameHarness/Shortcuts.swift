@@ -62,6 +62,24 @@ enum PlayerShortcut: CaseIterable {
         }
     }
 
+    /// The key as the menu bar prints it, for hover tips.
+    var display: String {
+        var text = ""
+        if modifiers.contains(.control) { text += "⌃" }
+        if modifiers.contains(.option) { text += "⌥" }
+        if modifiers.contains(.shift) { text += "⇧" }
+        if modifiers.contains(.command) { text += "⌘" }
+        let name = switch key {
+        case .space: "Space"
+        case .leftArrow: "←"
+        case .rightArrow: "→"
+        case .upArrow: "↑"
+        case .downArrow: "↓"
+        default: String(key.character).uppercased()
+        }
+        return text + name
+    }
+
     /// Transport keys need loaded media; view keys work on an empty stage too.
     var needsMedia: Bool {
         switch self {

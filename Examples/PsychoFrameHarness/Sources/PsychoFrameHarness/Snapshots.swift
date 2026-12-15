@@ -7,23 +7,25 @@ enum Snapshots {
         NSApp.setActivationPolicy(.prohibited)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let size = CGSize(width: 1280, height: 780)
-        let scenes: [(name: String, inspecting: Bool, empty: Bool, tab: InspectorTab?)] = [
-            ("main", false, false, .picture), ("tracks", false, false, .tracks),
-            ("inspect", true, false, .telemetry), ("dvd", false, false, .dvd), ("empty", false, true, nil),
-        ]
-        for scene in scenes {
+        for scene in SnapshotScene.all {
             let session = Session(mock: true, inspecting: scene.inspecting, empty: scene.empty)
             session.showInspector = scene.tab != nil
             session.tab = scene.tab ?? .picture
             session.guides = !scene.inspecting
             session.boxes = !scene.inspecting
+            let size = scene.size
             let view = Workspace(session: session).environment(\.colorScheme, .dark).environment(\.snapshotRendering, true)
+                .environment(\.pinnedHoverTip, scene.tip)
                 .environment(\.locale, Locale(identifier: "en_US")).frame(width: size.width, height: size.height)
             let host = NSHostingView(rootView: view)
             host.appearance = NSApp.appearance
             host.frame = CGRect(origin: .zero, size: size)
             host.layoutSubtreeIfNeeded()
+            if scene.tip != nil {
+                // The pinned tip appears once the first layout has reported its anchor.
+                try await Task.sleep(for: .milliseconds(100))
+                host.layoutSubtreeIfNeeded()
+            }
             guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
                 throw HarnessError("Unable to allocate snapshot")
             }
@@ -36,6 +38,27 @@ enum Snapshots {
             print("\(file.lastPathComponent)  \(bitmap.pixelsWide) × \(bitmap.pixelsHigh)")
         }
     }
+}
+
+private struct SnapshotScene {
+    var name: String
+    var inspecting = false
+    var empty = false
+    var tab: InspectorTab?
+    var tip: String?
+    var size = CGSize(width: 1280, height: 780)
+
+    /// The tip scenes pin one hover tip each: a per-option tip, the right-edge clamp, the flip
+    /// above the transport. "narrow" is the window's minimum size.
+    static let all: [SnapshotScene] = [
+        .init(name: "main", tab: .picture), .init(name: "tracks", tab: .tracks),
+        .init(name: "inspect", inspecting: true, tab: .telemetry), .init(name: "dvd", tab: .dvd),
+        .init(name: "empty", empty: true),
+        .init(name: "tip-option", tab: .picture, tip: HoverTip.decoderRaw.title),
+        .init(name: "tip-bar", inspecting: true, tip: HoverTip.inspector.title),
+        .init(name: "tip-transport", tab: .tracks, tip: HoverTip.scrubber.title),
+        .init(name: "narrow", inspecting: true, tab: .picture, size: CGSize(width: 960, height: 600)),
+    ]
 }
 
 struct SampleFrame: View {

@@ -13,6 +13,7 @@ struct TransportBar: View {
             HStack(spacing: 14) {
                 TransportButtons(session: session)
                 ClockReadout(player: player, mock: session.mock)
+                    .layoutPriority(1)
                 Spacer(minLength: 8)
                 SpeedMenu(session: session)
                 VolumeControl(session: session, player: player)
@@ -32,10 +33,10 @@ private struct TransportButtons: View {
     var body: some View {
         let playing = session.player.playbackState == .playing
         HStack(spacing: 2) {
-            symbolButton("Previous keyframe", "backward.end.fill", help: "Previous keyframe (Option-Left Arrow)") {
+            symbolButton("Previous keyframe", "backward.end.fill", tip: .previousKeyframe) {
                 session.jumpKeyframe(.backward)
             }
-            symbolButton("Back one frame", "backward.frame.fill", help: "Step back 1 frame (,)") { session.stepFrames(-1) }
+            symbolButton("Back one frame", "backward.frame.fill", tip: .stepBackward) { session.stepFrames(-1) }
             Button {
                 session.togglePlayPause()
             } label: {
@@ -47,15 +48,15 @@ private struct TransportButtons: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(playing ? "Pause" : "Play")
-            .help("Play or pause (Space)")
-            symbolButton("Forward one frame", "forward.frame.fill", help: "Step forward 1 frame (.)") { session.stepFrames(1) }
-            symbolButton("Next keyframe", "forward.end.fill", help: "Next keyframe (Option-Right Arrow)") {
+            .hoverHelp(.playPause, edge: .top)
+            symbolButton("Forward one frame", "forward.frame.fill", tip: .stepForward) { session.stepFrames(1) }
+            symbolButton("Next keyframe", "forward.end.fill", tip: .nextKeyframe) {
                 session.jumpKeyframe(.forward)
             }
         }
     }
 
-    private func symbolButton(_ label: String, _ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+    private func symbolButton(_ label: String, _ symbol: String, tip: HoverTip, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.body)
@@ -65,7 +66,7 @@ private struct TransportButtons: View {
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .accessibilityLabel(label)
-        .help(help)
+        .hoverHelp(tip, edge: .top)
     }
 }
 
@@ -79,27 +80,15 @@ private struct ClockReadout: View {
     var body: some View {
         let playing = player.playbackState == .playing
         let rate = player.mediaInfo?.videoStream?.video?.frameRate.map(\.doubleValue) ?? 0
-        let exact = player.packetIndex != nil
+        let exact = mock || player.packetIndex != nil
         let duration = mock ? 3 : (player.durationSeconds ?? 0)
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                Text(Timecode.format(mock ? 1.48 : seconds))
-                    .font(.body.monospacedDigit().weight(.medium))
-                Text("/ \(Timecode.format(duration))")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-            Text(frameLabel(mock ? 37 : frame, exact: mock || exact))
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .help(exact ? "Frame index from the packet index" : "Frame index estimated from the nominal frame rate")
-            if mock || rate > 0 {
-                Text("\((mock ? 25 : rate).formatted(.number.precision(.fractionLength(0...3)))) fps")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
+        let fps = mock || rate > 0 ? "\((mock ? 25 : rate).formatted(.number.precision(.fractionLength(0...3)))) fps" : nil
+        // A narrow stage drops the frame rate, then the duration, so the transport never overflows.
+        ViewThatFits(in: .horizontal) {
+            readout(duration: duration, fps: fps, exact: exact)
+            readout(duration: duration, fps: nil, exact: exact)
+            readout(duration: nil, fps: nil, exact: exact)
         }
-        .fixedSize()
         .task(id: TickKey(clock: ObjectIdentifier(player.clock), playing: playing)) {
             guard !mock else { return }
             for await time in player.clock.times(every: playing ? .milliseconds(16) : .milliseconds(100)) {
@@ -110,6 +99,32 @@ private struct ClockReadout: View {
                 if index != frame { frame = index }
             }
         }
+    }
+
+    private func readout(duration: Double?, fps: String?, exact: Bool) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                Text(Timecode.format(mock ? 1.48 : seconds))
+                    .font(.body.monospacedDigit().weight(.medium))
+                if let duration {
+                    Text("/ \(Timecode.format(duration))")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .hoverHelp(.timecode, edge: .top)
+            Text(frameLabel(mock ? 37 : frame, exact: exact))
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .hoverHelp(exact ? .frameIndexExact : .frameIndexEstimated, edge: .top)
+            if let fps {
+                Text(fps)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .hoverHelp(.frameRate, edge: .top)
+            }
+        }
+        .fixedSize()
     }
 
     private func frameLabel(_ index: Int?, exact: Bool) -> String {
@@ -152,7 +167,7 @@ private struct SpeedMenu: View {
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .fixedSize()
-        .help("Playback speed ([ slower, ] faster, \\ normal)")
+        .hoverHelp(.speed, edge: .top)
     }
 }
 
@@ -176,14 +191,15 @@ private struct VolumeControl: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .accessibilityLabel(player.isMuted ? "Unmute" : "Mute")
-            .help("Mute (M). Up and Down Arrow change the volume.")
+            .hoverHelp(.mute, edge: .top)
             Slider(value: Binding(get: { Double(player.volume) }, set: { value in
                 player.volume = Float(value)
                 if value > 0, player.isMuted { player.isMuted = false }
             }), in: 0...1)
             .controlSize(.small)
-            .frame(width: 84)
+            .frame(minWidth: 44, maxWidth: 84)
             .accessibilityLabel("Volume")
+            .hoverHelp(.volume, edge: .top)
         }
     }
 }
@@ -241,6 +257,8 @@ private struct Scrubber: View {
             )
         }
         .frame(height: 28)
+        // Clears the time preview that floats above the track.
+        .hoverHelp(.scrubber, edge: .top, gap: 42)
         .accessibilityElement()
         .accessibilityLabel("Timeline")
         .accessibilityValue(Timecode.format(duration))

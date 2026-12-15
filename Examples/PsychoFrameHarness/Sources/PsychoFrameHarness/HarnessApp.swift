@@ -16,6 +16,8 @@ struct HarnessApp: App {
                 .onDisappear { delegate.session.close() }
         }
         .defaultSize(width: 1280, height: 780)
+        // No toolbar: a toolbar view would take every click in the strip where `TopBar` draws.
+        .windowStyle(.hiddenTitleBar)
         .commands { HarnessCommands(session: delegate.session) }
     }
 }
@@ -30,8 +32,10 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate {
     private let keys = KeyRouter()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // Volatile registration: the View menu gets one Full Screen item (ours, Control-Command-F).
-        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
+        // Volatile registrations, never written to disk. The View menu gets one Full Screen item
+        // (ours, Control-Command-F). Hover tips replace the system tooltip, which would repeat
+        // their text a second later; `.help` stays on every control for VoiceOver.
+        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false, "NSInitialToolTipDelay": 86_400_000])
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApp.appearance = NSAppearance(named: .darkAqua)
         keys.install(for: session)
