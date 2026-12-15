@@ -45,7 +45,7 @@ export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 REEL_NO_UPDATES=1
 scratch=$(mktemp -d "$TMPDIR/psycho-frame-sync.XXXXXXXX")
 swift package dump-package
 swiftlint lint --strict
-swiftlint lint --strict Examples/PsychoFrameHarness/Package.swift Examples/PsychoFrameHarness/Sources
+swiftlint lint --strict --config Examples/PsychoFrameHarness/.swiftlint.yml
 swift build --scratch-path "$scratch/root" --target PsychoFrame
 swift test --scratch-path "$scratch/root" --filter PsychoFrameTests
 swift test --scratch-path "$scratch/root" --filter ReelCoreTests

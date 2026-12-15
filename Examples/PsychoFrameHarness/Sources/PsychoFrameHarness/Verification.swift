@@ -36,7 +36,7 @@ extension PsychoFrameConfiguration {
         var features: Set<PsychoFrameCapability> = [
             .frameTap, .gopRingBuffer, .pipelineTelemetry, .frameTelemetry,
             .inMemoryLibassHotReload, .subtitleBoundingRects, .offClockFrameCapture,
-            .boundedRangePlayback, .externalAudioSync, .videoTSCatalog
+            .boundedRangePlayback, .externalAudioSync, .videoTSCatalog, .bdmvCatalog
         ]
         if indexPackets { features.insert(.packetIndex) }
         if burst { features.insert(.frameStepAudioBurst) }
@@ -157,6 +157,7 @@ final class Verification {
         let file = folder.appending(path: "grid.mkv")
         let probe = try await PsychoFrameTools.probe(.file(file))
         try verify(probe.pixelCrop.left == 8 && probe.codecName == "h264")
+        hoverPlacement()
         try await inspect(file, player)
         try await transport(player)
         try await video(player)
@@ -183,6 +184,61 @@ final class Verification {
         try await waitUntil { player.clock.currentTime.seconds > 0.08 }
         await player.pause()
         try verify(player.isSourceInterlaced && player.activePipelineInfo?.decoderName == "mpeg2video")
+        await player.close()
+        try await bluRay(player)
+    }
+
+    /// Tips never cover chrome: checked against the docked layout at the default and minimum sizes.
+    private func hoverPlacement() {
+        stage = "Hover tips clear the chrome"
+        let card = CGSize(width: 300, height: 64)
+        let clear = [CGSize(width: 1280, height: 800), CGSize(width: 960, height: 600)].allSatisfy { size in
+            let chrome = HoverChrome(
+                topBar: CGRect(x: 0, y: 0, width: size.width, height: TopBar.height),
+                transportBar: CGRect(x: 24, y: size.height - 120, width: size.width - 396, height: 100),
+                inspector: CGRect(x: size.width - 348, y: 40, width: 340, height: size.height - 48))
+            let rects = [CGRect]()
+                + [chrome.inspector.minY + 140, size.height - 60].map { y in
+                    tip(card, CGRect(x: chrome.inspector.minX + 16, y: y, width: 300, height: 20), .inspector, chrome, size)
+                }
+                + [16, size.width - 40].map { x in tip(card, CGRect(x: x, y: 6, width: 22, height: 20), .topBar, chrome, size) }
+                + [tip(card, CGRect(x: 60, y: chrome.transportBar.minY + 12, width: 400, height: 28), .transportBar, chrome, size, gap: 40)]
+            return rects.allSatisfy { rect in
+                [chrome.topBar, chrome.transportBar, chrome.inspector].allSatisfy { !rect.intersects($0) }
+                    && rect.minX >= 8 && rect.maxX <= chrome.inspector.minX - 8
+            }
+        }
+        record(Check(name: stage, passed: clear, detail: "inspector, top bar and transport tips at 1280x800 and 960x600"))
+    }
+
+    private func tip(_ size: CGSize, _ anchor: CGRect, _ region: HoverHelpRegion, _ chrome: HoverChrome,
+                     _ bounds: CGSize, gap: CGFloat = 6) -> CGRect {
+        let origin = HoverTipLayout.origin(for: size, anchor: anchor, edge: .top, gap: gap, region: region,
+                                           chrome: chrome, in: bounds)
+        return CGRect(origin: origin, size: size)
+    }
+
+    /// Two PlayItems on one timeline: catalog filters, then a seek and steps across the splice.
+    private func bluRay(_ player: PsychoFrameController) async throws {
+        stage = "BDMV catalog"
+        let fixture = try await SyntheticBDMVFixture()
+        defer { withExtendedLifetime(fixture) {} }
+        let catalog = try await PsychoFrameTools.catalogBDMV(at: fixture.discRootURL)
+        let main = try require(catalog.mainPlaylist, "No main playlist")
+        try verify(catalog.playlists.map(\.playlistID) == [1, 4] && main.playItems.count == 2 && main.chapters.count == 4
+                   && main.audioTracks.map(\.languageCode) == ["eng", "jpn"],
+                   "\(catalog.playlists.count) playlists, main \(main.fileName) with \(main.playItems.count) PlayItems")
+        stage = "BDMV playlist splice"
+        let selection = try await DVDFolderResolver.resolve([fixture.discRootURL])
+        try await player.load(selection)
+        try await player.seek(CMTime(value: 2_875, timescale: 1_000))
+        let before = try require(await player.currentFrameSnapshot(), "Missing frame before the splice")
+        // The first PlayItem ends at 3.0 s, three 24 fps frames after 2.875 s.
+        let after = try require(try await player.stepFrame(by: 4), "No frame after the splice")
+        let back = try require(try await player.stepFrame(by: -4), "No frame back over the splice")
+        try verify(abs((player.durationSeconds ?? 0) - 6) < 0.05 && after.pts.milliseconds > 3_000
+                   && abs(back.pts.milliseconds - before.pts.milliseconds) < 1,
+                   "\(before.pts.milliseconds) ms to \(after.pts.milliseconds) ms and back")
         await player.close()
     }
 

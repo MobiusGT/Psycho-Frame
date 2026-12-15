@@ -24,6 +24,7 @@ struct TransportBar: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .harnessGlass(in: .rect(cornerRadius: 22))
+        .hoverHelpRegion(.transportBar)
     }
 }
 
@@ -257,8 +258,8 @@ private struct Scrubber: View {
             )
         }
         .frame(height: 28)
-        // Clears the time preview that floats above the track.
-        .hoverHelp(.scrubber, edge: .top, gap: 42)
+        // Opens above the time preview that floats over the bar while the pointer is on the track.
+        .hoverHelp(.scrubber, edge: .top, gap: 40)
         .accessibilityElement()
         .accessibilityLabel("Timeline")
         .accessibilityValue(Timecode.format(duration))

@@ -18,6 +18,7 @@ struct Workspace: View {
                 if session.showInspector {
                     Inspector(session: session)
                         .frame(width: 340)
+                        .hoverHelpRegion(.inspector)
                         .padding([.top, .bottom, .trailing], 8)
                         .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                         .zIndex(1)
@@ -147,16 +148,16 @@ private struct EmptyStage: View {
         ContentUnavailableView {
             Label("Drop Media to Inspect", systemImage: "film.stack")
         } description: {
-            Text("Video files, a VIDEO_TS folder, a UDF disc image or paired IFO, BUP and VOB files. "
+            Text("Video files, a VIDEO_TS folder, a DVD image, paired IFO, BUP and VOB files, or a decrypted Blu-ray folder or .mpls playlist. "
                  + "Drop .ass, .srt or .vtt on a playing video to load the active live slot.")
         } actions: {
             HStack(spacing: 12) {
                 Button("Open Media…") { session.choose(.media) }
                     .buttonStyle(.borderedProminent)
                     .hoverHelp(.openMedia)
-                Button("Open DVD…") { session.choose(.disc) }
+                Button("Open Disc…") { session.choose(.disc) }
                     .buttonStyle(.bordered)
-                    .hoverHelp(.openDVD)
+                    .hoverHelp(.openDisc)
             }
         }
         .frame(maxWidth: 520)

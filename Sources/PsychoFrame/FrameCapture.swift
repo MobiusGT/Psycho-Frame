@@ -116,7 +116,7 @@ final class OfflineVideoReader {
     func image(at time: CMTime, policy: ViewportDisplayPolicy = .default, override: ColorOverride? = nil,
                maxDimension: Int? = nil) throws -> (image: CGImage, time: RationalTime) {
         let target = RationalTime(rawPTS: origin, timebase: base).rawCMTime + time
-        guard let position = MediaTime(target), let input = reader.formatContext else { throw TimelineError.invalidArgument }
+        guard let position = MediaTime(target), reader.formatContext != nil else { throw TimelineError.invalidArgument }
         try reader.seek(toKeyframe: position)
         avcodec_flush_buffers(context)
         var packet = av_packet_alloc()
@@ -131,7 +131,7 @@ final class OfflineVideoReader {
         var stamp: RationalTime?
         packets: while true {
             try Task.checkCancellation()
-            let status = av_read_frame(input, packet)
+            let status = try reader.readFrame(into: packet)
             let eof = status == reel_averror_eof()
             defer { av_packet_unref(packet) }
             if !eof {

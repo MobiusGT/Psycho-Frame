@@ -51,10 +51,13 @@ extension MediaTime {
 package struct InputFormatOptions: Sendable, Hashable {
     package let formatName: String
     package let options: [String: String]
+    /// A Blu-ray playlist read clip by clip (Demuxer+BDMV.swift); the URL opened is its first clip.
+    package let playItems: PlayItemTimeline?
 
-    package init(formatName: String, options: [String: String] = [:]) {
+    package init(formatName: String, options: [String: String] = [:], playItems: PlayItemTimeline? = nil) {
         self.formatName = formatName
         self.options = options
+        self.playItems = playItems
     }
 }
 
@@ -88,6 +91,7 @@ public final class MediaSource {
     /// Packets read and ready to hand out, while video packets wait in `timestampRepair`.
     private var readyPackets: [Packet] = []
     private var dvdTails: [Int: (format: UInt8, bytes: [UInt8])] = [:]
+    private(set) var playItems: PlayItemSplicer?
 
     /// - Parameter preferredVideoStream: the video stream to select (Ctrl+Cmd+V), when it exists.
     /// - Parameter interrupt: makes blocking FFmpeg calls give up (section 7.10).
@@ -104,7 +108,8 @@ public final class MediaSource {
     ) throws {
         self.url = url
         self.interrupt = interrupt
-        mountedShare = inputFormat == nil && (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == false
+        mountedShare = (inputFormat == nil || inputFormat?.playItems != nil)
+            && (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == false
         var context = try MediaSource.openContext(
             url: url, limited: true, interrupt: interrupt, trackLog: trackLog, inputFormat: inputFormat,
             mountedShare: mountedShare, bufferedInput: &bufferedInput
@@ -121,6 +126,9 @@ public final class MediaSource {
             )
         }
         self.context = context
+        if let timeline = inputFormat?.playItems {
+            playItems = PlayItemSplicer(timeline: timeline, primary: context, interrupt: interrupt, mountedShare: mountedShare)
+        }
         logKey = trackLog ? Int(bitPattern: context) : nil
         let streams = MediaSource.streams(context)
         let videos = streams.filter { stream in
@@ -401,7 +409,7 @@ public final class MediaSource {
         defer { av_packet_free(&packet) }
         guard let packet else { throw FFmpegError(code: reel_averror(ENOMEM), operation: "av_packet_alloc") }
         while true {
-            let status = av_read_frame(context, packet)
+            let status = try playItems?.read(into: packet) ?? av_read_frame(context, packet)
             if status == reel_averror_eof() { return nil }
             if status == reel_averror_eagain() { continue }
             if status < 0 {
@@ -453,6 +461,7 @@ public final class MediaSource {
     /// The byte position the next read starts at, to tell a demuxer that resyncs after damage
     /// from one stuck on the same bytes.
     public var readPosition: Int64? {
+        if let playItems { return playItems.readPosition }
         guard let pb = context?.pointee.pb else { return nil }
         return avio_tell(pb)
     }
@@ -503,6 +512,7 @@ public final class MediaSource {
             return
         }
         resetTimestampRepair()
+        if let playItems { return try playItems.seek(to: timestamp, streamIndex: index) }
         if avformat_seek_file(context, Int32(index), Int64.min, timestamp, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 { return }
         // Some demuxers reject the bounded form; fall back to the plain backward seek.
         if av_seek_frame(context, Int32(index), timestamp, AVSEEK_FLAG_BACKWARD) >= 0 { return }
@@ -550,6 +560,7 @@ public final class MediaSource {
     public func rewind() throws {
         guard let context else { throw EngineError.notOpen }
         resetTimestampRepair()
+        if let playItems { return try playItems.rewind() }
         // Streams without an index seek by timestamp with a search that lands near the time, then
         // the next keyframe can be many seconds on (one keyframe every 8 s in a TV recording).
         // Their first byte is their start.
@@ -675,6 +686,7 @@ public final class MediaSource {
     }
 
     public var fileSize: Int64? {
+        if let playItems { return playItems.totalBytes }
         guard let pb = context?.pointee.pb else { return nil }
         let size = avio_size(pb)
         return size >= 0 ? size : nil

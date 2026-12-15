@@ -37,6 +37,8 @@ public final class PsychoFrameController {
         }
     }
     public private(set) var packetIndex: VideoPacketIndex?
+    /// The Blu-ray catalog of the open playlist, when it was opened with one (requires `.bdmvCatalog`).
+    public private(set) var bdmvCatalog: BDMVCatalog?
     public internal(set) var videoContentRect: CGRect = .zero {
         didSet {
             if oldValue != videoContentRect { viewportHost?.alignLayers() }
@@ -224,6 +226,21 @@ public final class PsychoFrameController {
         try await open(.dvdTitle(folderURL: folderURL, titleIndex: titleIndex, angle: angle))
     }
 
+    /// Reuse the catalog just read for the playlist picker (requires `.bdmvCatalog`).
+    @discardableResult
+    public func load(_ source: MediaSource, bdmvCatalog: BDMVCatalog) async throws -> MediaInfo {
+        try await open(source, catalog: nil, bdmvCatalog: bdmvCatalog)
+    }
+
+    /// Catalogs a decrypted Blu-ray folder (disc root, `BDMV` or `.mpls`) and opens one playlist
+    /// and angle as a single timeline (requires `.bdmvCatalog`).
+    @discardableResult
+    public func openBDMVPlaylist(_ folderURL: URL, playlistID: Int, angle: Int = 1) async throws -> MediaInfo {
+        try requireCapability(.bdmvCatalog)
+        let catalog = try await PsychoFrameTools.catalogBDMV(at: folderURL)
+        return try await open(.bdmvPlaylist(folderURL: catalog.rootURL, playlistID: playlistID, angle: angle), catalog: nil, bdmvCatalog: catalog)
+    }
+
     @discardableResult
     public func open(_ source: MediaSource) async throws -> MediaInfo {
         try await open(source, catalog: nil)
@@ -231,16 +248,19 @@ public final class PsychoFrameController {
 
     @discardableResult
     public func load(_ selection: ResolvedMediaSelection) async throws -> MediaInfo {
-        try await open(selection.source, catalog: selection.catalog, staging: selection.staging)
+        try await open(selection.source, catalog: selection.catalog, bdmvCatalog: selection.bdmvCatalog, staging: selection.staging)
     }
 
-    private func open(_ source: MediaSource, catalog: DVDCatalog?, staging: DVDStaging? = nil) async throws -> MediaInfo {
+    private func open(
+        _ source: MediaSource, catalog: DVDCatalog?, bdmvCatalog: BDMVCatalog? = nil, staging: DVDStaging? = nil
+    ) async throws -> MediaInfo {
         if source.isDVDTitle {
             guard PsychoFrame.buildFlavor == .gpl else {
                 throw PsychoFrameError.dvdUnsupportedInBuildFlavor
             }
             try requireCapability(.videoTSDVD)
         }
+        if source.isBDMVPlaylist { try requireCapability(.bdmvCatalog) }
         _ = try source.url
         try Task.checkCancellation()
         try staging?.acquire()
@@ -270,6 +290,7 @@ public final class PsychoFrameController {
         observation = telemetry
         engine = player
         activeSource = nil
+        self.bdmvCatalog = nil
         clock.bind(nil)
         mediaInfo = nil
         tracks = nil
@@ -296,7 +317,9 @@ public final class PsychoFrameController {
             // Release the previous track and any DVD packet store even if the new open fails.
             try await subtitleEngine?.setEmbeddedTrack(nil)
             try Task.checkCancellation()
-            let target = try await source.playbackTarget(catalog: catalog, dvdCSSLibraryPath: configuration.dvdCSSLibraryPath)
+            let target = try await source.playbackTarget(
+                catalog: catalog, bdmvCatalog: bdmvCatalog, dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
+            )
             try Task.checkCancellation()
             await player.attach(displayLayer: targetLayer)
             if let telemetry { await player.setVideoObservation(telemetry) }
@@ -326,6 +349,7 @@ public final class PsychoFrameController {
             let selectionRevision = subtitleSelectionRevision
             opening = nil
             activeSource = source
+            self.bdmvCatalog = source.isBDMVPlaylist ? bdmvCatalog : nil
             let base = info.videoStream?.timeBase ?? Rational(1, 1_000)
             let resolvedStartPTS = start ?? 0
             streamTimebase = base
@@ -643,6 +667,7 @@ public final class PsychoFrameController {
         engine = nil
         sessionDisplayLayer = nil
         activeSource = nil
+        bdmvCatalog = nil
         observation?.setHandler(nil)
         observation = nil
         ringBuffer?.evictAll()

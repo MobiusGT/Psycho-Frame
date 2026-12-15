@@ -13,14 +13,14 @@ struct EngineOptions: Hashable {
 }
 
 enum InspectorTab: String, CaseIterable, Identifiable {
-    case picture, tracks, dvd, telemetry
+    case picture, tracks, disc, telemetry
 
     var id: Self { self }
     var title: String {
         switch self {
         case .picture: "Picture"
         case .tracks: "Tracks"
-        case .dvd: "DVD"
+        case .disc: "Disc"
         case .telemetry: "Telemetry"
         }
     }
@@ -28,7 +28,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         switch self {
         case .picture: "photo"
         case .tracks: "captions.bubble"
-        case .dvd: "opticaldisc"
+        case .disc: "opticaldisc"
         case .telemetry: "waveform.path.ecg"
         }
     }
@@ -117,7 +117,19 @@ final class Session {
         guard case .dvdTitle(_, let index, _) = source else { return nil }
         return titles.first { $0.id == index }
     }
+    var bdmvCatalog: BDMVCatalog? { selection?.bdmvCatalog }
+    var playlists: [BDMVPlaylistInfo] { bdmvCatalog?.playlists ?? [] }
+    /// A playlist chosen by its `.mpls` may sit outside the filtered catalog, so the controller's copy wins.
+    var currentPlaylist: BDMVPlaylistInfo? {
+        guard case .bdmvPlaylist(_, let id, _) = source else { return nil }
+        return playlists.first { $0.playlistID == id } ?? player.bdmvCatalog?.playlist(id)
+    }
     var chapters: [ChapterMark] {
+        if let currentPlaylist {
+            return currentPlaylist.chapters.map {
+                ChapterMark(id: $0.index, title: "Chapter \($0.index)", seconds: $0.startTime.milliseconds / 1_000)
+            }
+        }
         guard let currentTitle else { return fileChapters }
         return currentTitle.chapters.map { ChapterMark(id: $0.index, title: "Chapter \($0.index)", seconds: $0.startTime.milliseconds / 1_000) }
     }
@@ -130,6 +142,9 @@ final class Session {
         switch source {
         case .file(let url): return url.lastPathComponent
         case .dvdTitle(_, let id, _): return angle == 1 ? "VIDEO_TS  /  Title \(id)" : "VIDEO_TS  /  Title \(id)  /  Angle \(angle)"
+        case .bdmvPlaylist(_, let id, _):
+            let name = String(format: "BDMV  /  %05d.mpls", id)
+            return angle == 1 ? name : "\(name)  /  Angle \(angle)"
         case nil: return "PsychoFrame Harness"
         }
     }
@@ -319,12 +334,12 @@ final class Session {
         case .media:
             panel.allowsMultipleSelection = true
             panel.canChooseDirectories = true
-            panel.message = "Choose media, paired IFO/BUP/VOB files, a VIDEO_TS folder or a DVD image."
+            panel.message = "Choose media, paired IFO/BUP/VOB files, a VIDEO_TS or BDMV folder, a .mpls playlist or a DVD image."
         case .disc:
             panel.allowsMultipleSelection = true
             panel.canChooseDirectories = true
-            panel.allowedContentTypes = ["iso", "ifo", "bup", "vob"].compactMap { UTType(filenameExtension: $0) }
-            panel.message = "Choose a VIDEO_TS folder, a UDF disc image or paired IFO/BUP/VOB files."
+            panel.allowedContentTypes = ["iso", "ifo", "bup", "vob", "mpls"].compactMap { UTType(filenameExtension: $0) }
+            panel.message = "Choose a VIDEO_TS folder, a DVD image or paired IFO/BUP/VOB files, or a decrypted Blu-ray disc folder, BDMV folder or .mpls playlist."
         case .audio:
             guard loaded, !loading else { return }
             panel.prompt = "Attach Audio"
@@ -449,9 +464,20 @@ final class Session {
         startLoad { [self] in try await replace(selection.selectingTitle(title), options: options, angle: 1) }
     }
 
+    func selectPlaylist(_ id: Int) {
+        guard let selection, currentPlaylist?.playlistID != id else { return }
+        startLoad { [self] in try await replace(selection.selectingPlaylist(id), options: options, angle: 1) }
+    }
+
     func selectAngle(_ angle: Int) {
         guard let selection, angle != self.angle else { return }
         startLoad { [self] in try await replace(selection, options: options, angle: angle) }
+    }
+
+    /// Snapshot scenes list a disc in the Disc tab without opening a controller.
+    func previewDisc(_ selection: ResolvedMediaSelection) {
+        guard mock else { return }
+        self.selection = selection
     }
 
     func configure(_ options: EngineOptions) {
@@ -474,8 +500,12 @@ final class Session {
         next.isMuted = previous.isMuted
         do {
             if let selection {
+                // The selection keeps angle 1, so changing angle still counts as the same media below.
                 if case .dvdTitle(let folder, let title, _) = selection.source, angle != 1, let catalog = selection.catalog {
                     try await next.load(.dvdTitle(folderURL: folder, titleIndex: title, angle: angle), dvdCatalog: catalog)
+                } else if case .bdmvPlaylist(let folder, let id, _) = selection.source, angle != 1,
+                          let catalog = selection.bdmvCatalog {
+                    try await next.load(.bdmvPlaylist(folderURL: folder, playlistID: id, angle: angle), bdmvCatalog: catalog)
                 } else {
                     try await next.load(selection)
                 }
@@ -538,22 +568,41 @@ final class Session {
         }
     }
 
-    // MARK: DVD export
+    // MARK: Disc export
 
-    func exportTitle(chapters range: ClosedRange<Int>?) {
-        guard let catalog, let title = currentTitle, !exporting else { return }
+    /// Lossless MKV of the open DVD title or Blu-ray playlist, at the current angle.
+    func exportDisc(chapters range: ClosedRange<Int>?) {
+        guard !exporting else { return }
+        let name: String
+        let message: String
+        let run: @Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> Void
+        let angle = angle
+        if let catalog, let title = currentTitle {
+            name = String(format: "Title %02d.mkv", title.id)
+            message = "Lossless stream copy: MPEG-2 with RFF flags, every audio stream, VobSub and chapters."
+            run = { destination, progress in
+                try await PsychoFrameTools.exportDVDTitleLossless(
+                    from: catalog.rootURL, titleIndex: title.id, angle: angle, chapterRange: range, to: destination, progress: progress)
+            }
+        } else if case .bdmvPlaylist(let folder, let id, _)? = source, currentPlaylist != nil {
+            name = String(format: "Playlist %05d.mkv", id)
+            message = "Lossless stream copy: the video, every audio stream (LPCM as PCM), PGS subtitles, STN languages and chapters."
+            run = { destination, progress in
+                try await PsychoFrameTools.exportBDMVPlaylistLossless(
+                    from: folder, playlistID: id, angle: angle, chapterRange: range, to: destination, progress: progress)
+            }
+        } else {
+            return
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "mkv") ?? .movie]
-        panel.nameFieldStringValue = String(format: "Title %02d.mkv", title.id)
-        panel.message = "Lossless stream copy: MPEG-2 with RFF flags, every audio stream, VobSub and chapters."
+        panel.nameFieldStringValue = name
+        panel.message = message
         guard panel.runModal() == .OK, let destination = panel.url else { return }
-        let angle = angle
         exportProgress = 0
         exportTask = Task { [weak self] in
             do {
-                try await PsychoFrameTools.exportDVDTitleLossless(
-                    from: catalog.rootURL, titleIndex: title.id, angle: angle, chapterRange: range, to: destination
-                ) { fraction in
+                try await run(destination) { fraction in
                     Task { @MainActor in
                         if let self, self.exportProgress != nil { self.exportProgress = fraction }
                     }

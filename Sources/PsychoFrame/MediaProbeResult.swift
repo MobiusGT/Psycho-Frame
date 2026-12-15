@@ -2,14 +2,21 @@ import Foundation
 import ReelCore
 import ReelEngine
 
-/// A local media file or a 1-based DVD title from a folder or UDF ISO image.
-/// Opening and probing regular files never enumerate the parent directory.
+/// A local media file, a 1-based DVD title from a folder or UDF ISO image, or a Blu-ray playlist
+/// from a decrypted BDMV folder. Opening and probing regular files never enumerate the parent directory.
 public enum MediaSource: Sendable, Hashable {
     case file(URL)
     case dvdTitle(folderURL: URL, titleIndex: Int, angle: Int = 1)
+    /// `folderURL` is a disc root containing `BDMV/`, the `BDMV` folder, or a `.mpls` file.
+    case bdmvPlaylist(folderURL: URL, playlistID: Int, angle: Int = 1)
 
     var isDVDTitle: Bool {
         if case .dvdTitle = self { return true }
+        return false
+    }
+
+    var isBDMVPlaylist: Bool {
+        if case .bdmvPlaylist = self { return true }
         return false
     }
 
@@ -22,6 +29,9 @@ public enum MediaSource: Sendable, Hashable {
             case .dvdTitle(let folderURL, _, _):
                 guard folderURL.isFileURL else { throw PsychoFrameError.invalidDVDFolder("A local file URL is required.") }
                 return folderURL
+            case .bdmvPlaylist(let folderURL, _, _):
+                guard folderURL.isFileURL else { throw PsychoFrameError.invalidBDMVFolder("A local file URL is required.") }
+                return folderURL
             }
         }
     }
@@ -32,17 +42,26 @@ public enum MediaSource: Sendable, Hashable {
             return url.lastPathComponent
         case .dvdTitle(let folderURL, let titleIndex, _):
             return "\(folderURL.lastPathComponent)-title-\(titleIndex)"
+        case .bdmvPlaylist(let folderURL, let playlistID, _):
+            return "\(BDMVFolderResolver.discName(folderURL))-playlist-\(String(format: "%05d", playlistID))"
         }
     }
 
     /// Directory enumeration, IFO reads and native library discovery must stay off the UI actor.
     @concurrent
-    func playbackTarget(catalog: DVDCatalog?, dvdCSSLibraryPath: URL?) async throws -> (url: URL, inputFormat: InputFormatOptions?) {
+    func playbackTarget(
+        catalog: DVDCatalog?, bdmvCatalog: BDMVCatalog? = nil, dvdCSSLibraryPath: URL?
+    ) async throws -> (url: URL, inputFormat: InputFormatOptions?) {
         try Task.checkCancellation()
         if case .dvdTitle(let url, let title, let angle) = self, let catalog,
            catalog.rootURL.isFileURL, url.standardizedFileURL == catalog.rootURL {
             let spec = try GPLDVDSourceProvider.titleOpenSpec(catalog, titleIndex: title, angle: angle)
             return (spec.resolvedFolder.openPathURL, spec.inputFormat)
+        }
+        if case .bdmvPlaylist(let url, let playlistID, let angle) = self {
+            return try BDMVProviderRegistry.provider.openTarget(
+                folderURL: url, playlistID: playlistID, angle: angle, catalog: bdmvCatalog
+            )
         }
         return try resolveOpenTarget(dvdCSSLibraryPath: dvdCSSLibraryPath)
     }
@@ -67,6 +86,8 @@ public enum MediaSource: Sendable, Hashable {
                 dvdCSSLibraryPath: dvdCSSLibraryPath
             )
             return (spec.resolvedFolder.openPathURL, spec.inputFormat)
+        case .bdmvPlaylist(let folderURL, let playlistID, let angle):
+            return try BDMVProviderRegistry.provider.openTarget(folderURL: folderURL, playlistID: playlistID, angle: angle, catalog: nil)
         }
     }
 

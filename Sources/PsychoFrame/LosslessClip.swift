@@ -26,7 +26,7 @@ extension PsychoFrameTools {
         }
         progress?(0)
         try Task.checkCancellation()
-        if !source.isDVDTitle, ClipExporter.outputFileType(for: url) != nil, ClipExporter.outputFileType(for: destinationURL) != nil {
+        if case .file = source, ClipExporter.outputFileType(for: url) != nil, ClipExporter.outputFileType(for: destinationURL) != nil {
             _ = try await ClipExporter.export(source: url, range: start...end, to: destinationURL)
         } else {
             guard ["mkv", "mov", "mp4"].contains(ext) else { throw ClipExportError.unsupportedFormat(ext) }
@@ -93,7 +93,7 @@ extension PsychoFrameTools {
         let references = PendingReferences()
         while true {
             try Task.checkCancellation()
-            let status = av_read_frame(input, packet)
+            let status = try reader.readFrame(into: packet)
             if status == reel_averror_eof() { break }
             if status == reel_averror_eagain() { continue }
             try FFmpegError.check(status, "clip packet")

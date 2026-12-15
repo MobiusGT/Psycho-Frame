@@ -146,7 +146,7 @@ cat > "$contents/Info.plist" <<PLIST
         </dict>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>DVD VIDEO_TS Folder</string>
+            <string>DVD VIDEO_TS or Blu-ray BDMV Folder</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>LSHandlerRank</key>
@@ -157,9 +157,9 @@ cat > "$contents/Info.plist" <<PLIST
             </array>
         </dict>
         <dict>
-            <!-- Subtitle and DVD navigation UTIs differ between Macs, so these match by extension. -->
+            <!-- Subtitle and disc navigation UTIs differ between Macs, so these match by extension. -->
             <key>CFBundleTypeName</key>
-            <string>Subtitle or DVD Navigation File</string>
+            <string>Subtitle, DVD or Blu-ray Navigation File</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>LSHandlerRank</key>
@@ -172,6 +172,7 @@ cat > "$contents/Info.plist" <<PLIST
                 <string>vtt</string>
                 <string>ifo</string>
                 <string>bup</string>
+                <string>mpls</string>
             </array>
         </dict>
     </array>

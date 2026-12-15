@@ -112,6 +112,7 @@ Use fast previews during a drag and commit an exact seek on release. Keyframe ju
 | `.offClockFrameCapture` | Controller stills with optional subtitles | No capture reader |
 | `.externalAudioSync` | Offset external soundtrack | No external reader |
 | `.videoTSCatalog` | GPL DVD title playback on the controller | No controller DVD session |
+| `.bdmvCatalog` (`.bdmv`) | Decrypted Blu-ray playlist playback, both flavors | No controller Blu-ray session |
 | `.pipelineTelemetry` | Live pipeline diagnostics | No pipeline statistics |
 | `.frameTelemetry` | Detailed per-frame reporting and handler | No handler. Raw taps still carry frame details |
 | `.exactPTSAudioPeaks` | Active-track waveform with timing | No background peak extraction |
@@ -263,6 +264,24 @@ if config.isEnabled(.videoTSCatalog) {
 }
 ```
 
+### Blu-ray BDMV folders
+
+Enable `.bdmvCatalog` (alias `.bdmv`, available in the `gpl` and `lgpl` flavors). Only decrypted folders play: an AACS or scrambled clip throws `PsychoFrameError.encryptedBDMV`. The same `DVDFolderResolver.resolve(urls)` call accepts a disc root, a `BDMV` folder or one `.mpls` file and returns `.bdmvPlaylist(folderURL:playlistID:angle:)` with the catalog in `selection.bdmvCatalog`. A lone `.m2ts` stays a regular file. Folder and file names match case-insensitively.
+
+The catalog drops playlists with missing clips, stubs under 5 s (unless every playlist is that short) and duplicates (the lowest number wins). `mainPlaylist` is the longest. A playlist plays as one timeline starting at 0: each PlayItem is trimmed to its in and out times, rebased in Swift, and read through its own `mpegts` context, so mounted shares keep the 256 KiB buffered reader. Seeks, `VideoPacketIndex` and GOP stepping cross PlayItem boundaries. Probes carry the STN languages and the playlist chapters. Format details are in [reference/bdmv.md](reference/bdmv.md).
+
+```swift
+if config.isEnabled(.bdmvCatalog) {
+    let selection = try await DVDFolderResolver.resolve([discRoot])
+    try await controller.load(selection)
+    try await controller.load(selection.selectingPlaylist(4, angle: 2))   // or openBDMVPlaylist(_:playlistID:angle:)
+    try await PsychoFrameTools.exportBDMVPlaylistLossless(
+        from: discRoot, playlistID: 4, angle: 2, chapterRange: 2...3, to: output) { fraction in print(fraction) }
+}
+```
+
+The export writes Matroska with the main video, every audio stream and PGS subtitles, STN languages and playlist chapters, all on one monotonic timeline. 24-bit and 16-bit `pcm_bluray` is rewrapped as big-endian PCM without the pad channel. PGS display sets are merged in Swift. Cancelling the task aborts reads and removes the staged file. Known limit: a TrueHD stream and its AC-3 core share one PID, so only the first stream on that PID is kept.
+
 Interactive DVD opens use IFO chapter times. Leave `.packetIndex` disabled for fast startup on large discs. Explicit packet indexing and multi-chapter export read the full selected range.
 
 The side-by-side comparison methods in [PlaybackComparison.swift](../Sources/PsychoFrame/PlaybackComparison.swift) extend `PsychoFrameController`. Retain both controllers and mount one viewport per side in an `HStack`. Drive transport on the leader. A positive audio offset delays the soundtrack.
@@ -295,6 +314,8 @@ Call these static `PsychoFrameTools` methods independently of a controller. Use 
 | `exportLosslessClip(from:range:to:progress:)` | Packet copy with possible keyframe lead-in |
 | `catalogDVD(at:dvdCSSLibraryPath:)` | DVD titles, angles, chapters and tracks |
 | `exportDVDTitleLossless(from:titleIndex:angle:chapterRange:to:dvdCSSLibraryPath:progress:)` | Stream copy of one title or chapter range |
+| `catalogBDMV(at:)` | Blu-ray playlists, PlayItems, angles, chapters and STN tracks |
+| `exportBDMVPlaylistLossless(from:playlistID:angle:chapterRange:to:progress:)` | MKV stream copy of one playlist or chapter range |
 
 Cancel the owning task and handle `CancellationError`. Reader jobs interrupt blocking reads. Breaking thumbnail iteration stops further requests. DVD cataloging checks cancellation on entry and can finish an in-progress scan.
 
@@ -305,3 +326,4 @@ Cancel the owning task and handle `CancellationError`. Reader jobs interrupt blo
 - Set `audioOutputEnabled: false` in headless tests.
 - Pass a user-installed `libdvdcss` URL via `dvdCSSLibraryPath` on the configuration and DVD tools. `nil` checks standard paths. The library is never bundled or downloaded.
 - Check `PsychoFrame.buildFlavor` before offering DVD tools. `.gpl` supports them and `.lgpl` omits them. For playback also check `config.isEnabled(.videoTSCatalog)`.
+- Blu-ray tools work in both flavors. Offer them for decrypted folders only, and gate playback on `config.isEnabled(.bdmvCatalog)`.

@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 import ReelCore
 
-/// Typed errors surfaced by Psycho Frame features such as DVD `VIDEO_TS` cataloging, playback,
-/// probing, and lossless export.
+/// Typed errors surfaced by Psycho Frame features such as DVD `VIDEO_TS` and Blu-ray `BDMV`
+/// cataloging, playback, probing, and lossless export.
 public enum PsychoFrameError: Error, Sendable, Hashable, LocalizedError {
     /// DVD `VIDEO_TS` cataloging, playback, probing, and export require the GPL build flavor.
     case dvdUnsupportedInBuildFlavor
@@ -19,6 +19,18 @@ public enum PsychoFrameError: Error, Sendable, Hashable, LocalizedError {
     case dvdChapterRangeInvalid(requested: ClosedRange<Int>, available: Int)
     /// Parsing DVD IFO structures or opening the title failed.
     case dvdReadFailed(String)
+    /// The URL is not a disc root with `BDMV/`, a `BDMV` folder or a `.mpls` playlist.
+    case invalidBDMVFolder(String)
+    /// No playable `.mpls` with this number exists in the folder.
+    case bdmvPlaylistNotFound(Int)
+    /// A clip is AACS or BD+ scrambled. Only decrypted BDMV folders can be read.
+    case encryptedBDMV(String)
+    /// The requested 1-based angle does not exist in the playlist.
+    case bdmvAngleOutOfRange(requested: Int, available: Int)
+    /// The requested 1-based chapter range is invalid for the playlist.
+    case bdmvChapterRangeInvalid(requested: ClosedRange<Int>, available: Int)
+    /// Parsing `.mpls` or `.clpi` structures or reading a clip failed.
+    case bdmvReadFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -36,6 +48,18 @@ public enum PsychoFrameError: Error, Sendable, Hashable, LocalizedError {
             return "DVD chapter range \(requested.lowerBound)...\(requested.upperBound) is invalid (title has \(available) chapter\(available == 1 ? "" : "s"))."
         case .dvdReadFailed(let detail):
             return "Failed to read DVD structure: \(detail)"
+        case .invalidBDMVFolder(let detail):
+            return "Invalid Blu-ray BDMV source: \(detail)"
+        case .bdmvPlaylistNotFound(let playlistID):
+            return "Blu-ray playlist \(String(format: "%05d", playlistID)).mpls was not found or has no playable clips."
+        case .encryptedBDMV(let detail):
+            return "Encrypted Blu-ray clip (\(detail)). Decrypted BDMV folders are required."
+        case .bdmvAngleOutOfRange(let requested, let available):
+            return "Blu-ray angle \(requested) is out of range (playlist has \(available) angle\(available == 1 ? "" : "s"))."
+        case .bdmvChapterRangeInvalid(let requested, let available):
+            return "Blu-ray chapter range \(requested.lowerBound)...\(requested.upperBound) is invalid (playlist has \(available) chapter\(available == 1 ? "" : "s"))."
+        case .bdmvReadFailed(let detail):
+            return "Failed to read Blu-ray structure: \(detail)"
         }
     }
 }
@@ -227,6 +251,8 @@ public struct ResolvedMediaSelection: Sendable {
     public let catalog: DVDCatalog?
     public let preferredTitleSetNumber: Int?
     let staging: DVDStaging?
+    /// The Blu-ray catalog when the selection resolved to a BDMV folder or `.mpls` playlist.
+    public internal(set) var bdmvCatalog: BDMVCatalog?
 
     public func selectingTitle(_ index: Int) throws -> Self {
         guard let catalog, catalog.titles.contains(where: { $0.id == index && !$0.isStub }) else {

@@ -24,6 +24,9 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     case offClockFrameCapture
     case externalAudioSync
     case videoTSCatalog
+    /// Blu-ray `BDMV` folder catalog, PlayItem playlist playback, and lossless playlist export
+    /// from decrypted folders. Pure Swift parsing over the `mpegts` demuxer: both build flavors.
+    case bdmvCatalog
     case pipelineTelemetry
     case frameTelemetry
     case exactPTSAudioPeaks
@@ -43,6 +46,9 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
 
     /// Shorthand alias for `.videoTSCatalog` (`VIDEO_TS` DVD cataloging, playback, and export).
     public static let videoTSDVD: PsychoFrameCapability = .videoTSCatalog
+
+    /// Shorthand alias for `.bdmvCatalog` (Blu-ray `BDMV` cataloging, playback, and export).
+    public static let bdmv: PsychoFrameCapability = .bdmvCatalog
 
     /// True when this capability requires the GPL build flavor.
     public var requiresGPLFlavor: Bool {

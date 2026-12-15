@@ -19,7 +19,7 @@ struct Inspector: View {
                 switch session.tab {
                 case .picture: PicturePane(session: session, player: session.player)
                 case .tracks: TracksPane(session: session, player: session.player)
-                case .dvd: DiscPane(session: session)
+                case .disc: DiscPane(session: session)
                 case .telemetry: TelemetryPane(session: session)
                 }
             }
@@ -304,96 +304,190 @@ private struct TracksPane: View {
     }
 }
 
-// MARK: DVD
+// MARK: Disc
 
+/// The open DVD title or Blu-ray playlist, with chapters and lossless export.
 private struct DiscPane: View {
     let session: Session
-    @State private var wholeTitle = true
-    @State private var first = 1
-    @State private var last = 1
 
     var body: some View {
         if let catalog = session.catalog, let title = session.currentTitle {
-            Form {
-                Section("Disc") {
-                    LabeledContent("Volume", value: catalog.volumeIdentifier ?? "Untitled")
-                    LabeledContent("Titles", value: "\(catalog.titles.count(where: { !$0.isStub })) playable of \(catalog.titles.count)")
-                    LabeledContent("libdvdcss", value: catalog.dvdCSSAvailable ? "Available" : "Not installed")
-                        .hoverHelp(.dvdCSS)
-                }
-                Section("Title") {
-                    Picker("Title", selection: Binding(get: { title.id }, set: { session.selectTitle($0) })) {
-                        ForEach(catalog.titles) { item in
-                            Text("Title \(item.id)  ·  \(Timecode.short(item.duration.milliseconds / 1_000))")
-                                .tag(item.id)
-                                .disabled(item.isStub)
-                        }
-                    }
-                    .hoverHelp(.dvdTitle)
-                    Picker("Angle", selection: Binding(get: { session.angle }, set: { session.selectAngle($0) })) {
-                        ForEach(1...max(1, title.angleCount), id: \.self) { Text("Angle \($0)").tag($0) }
-                    }
-                    .disabled(title.angleCount < 2)
-                    .hoverHelp(.dvdAngle)
-                    LabeledContent("Video", value: "\(title.videoStandard.rawValue.uppercased())  \(Int(title.codedSize.width)) × \(Int(title.codedSize.height))  \(title.aspectRatio.num):\(title.aspectRatio.den)")
-                    LabeledContent("Streams", value: "\(title.audioTracks.count) audio, \(title.subtitleTracks.count) subtitle")
-                }
-                Section("Chapters") {
-                    ForEach(title.chapters) { chapter in
-                        Button {
-                            session.seek(toSeconds: chapter.startTime.milliseconds / 1_000)
-                        } label: {
-                            HStack {
-                                Text("Chapter \(chapter.index)")
-                                Spacer()
-                                Text(Timecode.short(chapter.startTime.milliseconds / 1_000))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverHelp(.chapter(chapter.index, at: Timecode.short(chapter.startTime.milliseconds / 1_000)))
-                    }
-                }
-                Section("Lossless MKV Export") {
-                    PillRow(label: "Range", selection: $wholeTitle, options: [
-                        PillOption(true, "Whole Title", .exportWhole),
-                        PillOption(false, "Chapters", .exportChapters),
-                    ])
-                    if !wholeTitle {
-                        Stepper("From chapter \(first)", value: $first, in: 1...max(1, last))
-                            .hoverHelp(.exportBounds)
-                        Stepper("To chapter \(last)", value: $last, in: first...max(first, title.chapters.count))
-                            .hoverHelp(.exportBounds)
-                    }
-                    if let progress = session.exportProgress {
-                        HStack {
-                            ProgressView(value: progress)
-                            Button("Cancel") { session.cancelExport() }
-                                .hoverHelp(.cancelExport)
-                        }
-                    } else {
-                        Button("Export MKV…") { session.exportTitle(chapters: wholeTitle ? nil : first...last) }
-                            .hoverHelp(.exportMKV)
-                    }
-                    Footnote("Stream copy without re-encoding: MPEG-2 with RFF flags, every audio stream, VobSub with its palette, and chapters.")
-                }
-            }
-            .onChange(of: title.id, initial: true) {
-                first = 1
-                last = max(1, title.chapters.count)
-            }
+            DVDBrowser(session: session, catalog: catalog, title: title)
+        } else if let playlist = session.currentPlaylist {
+            BDMVBrowser(session: session, playlist: playlist)
         } else {
             ContentUnavailableView {
                 Label("No Disc Loaded", systemImage: "opticaldisc")
             } description: {
-                Text("Open a VIDEO_TS folder, a UDF disc image or paired IFO, BUP and VOB files to browse titles, angles and chapters.")
+                Text("Open a DVD (VIDEO_TS folder, disc image or IFO, BUP and VOB files) or a decrypted Blu-ray "
+                     + "(disc folder, BDMV folder or .mpls playlist) to browse titles or playlists, angles and chapters.")
             } actions: {
-                Button("Open DVD Folder or ISO…") { session.choose(.disc) }
-                    .hoverHelp(.openDVD)
+                Button("Open Disc…") { session.choose(.disc) }
+                    .hoverHelp(.openDisc)
             }
             .frame(maxHeight: .infinity)
+        }
+    }
+}
+
+private struct DVDBrowser: View {
+    let session: Session
+    let catalog: DVDCatalog
+    let title: DVDTitleInfo
+
+    var body: some View {
+        Form {
+            Section("Disc") {
+                LabeledContent("Volume", value: catalog.volumeIdentifier ?? "Untitled")
+                LabeledContent("Titles", value: "\(catalog.titles.count(where: { !$0.isStub })) playable of \(catalog.titles.count)")
+                LabeledContent("libdvdcss", value: catalog.dvdCSSAvailable ? "Available" : "Not installed")
+                    .hoverHelp(.dvdCSS)
+            }
+            Section("Title") {
+                Picker("Title", selection: Binding(get: { title.id }, set: { session.selectTitle($0) })) {
+                    ForEach(catalog.titles) { item in
+                        Text("Title \(item.id)  ·  \(Timecode.short(item.duration.milliseconds / 1_000))")
+                            .tag(item.id)
+                            .disabled(item.isStub)
+                    }
+                }
+                .hoverHelp(.dvdTitle)
+                Picker("Angle", selection: Binding(get: { session.angle }, set: { session.selectAngle($0) })) {
+                    ForEach(1...max(1, title.angleCount), id: \.self) { Text("Angle \($0)").tag($0) }
+                }
+                .disabled(title.angleCount < 2)
+                .hoverHelp(.dvdAngle)
+                LabeledContent("Video", value: "\(title.videoStandard.rawValue.uppercased())  \(Int(title.codedSize.width)) × \(Int(title.codedSize.height))  \(title.aspectRatio.num):\(title.aspectRatio.den)")
+                LabeledContent("Streams", value: "\(title.audioTracks.count) audio, \(title.subtitleTracks.count) subtitle")
+            }
+            ChapterSection(session: session)
+            DiscExportSection(
+                session: session, whole: PillOption(true, "Whole Title", .exportWhole), chapterCount: title.chapters.count,
+                resetKey: title.id, exportTip: .exportMKV,
+                footnote: "Stream copy without re-encoding: MPEG-2 with RFF flags, every audio stream, VobSub with its palette, and chapters."
+            )
+        }
+    }
+}
+
+private struct BDMVBrowser: View {
+    let session: Session
+    let playlist: BDMVPlaylistInfo
+
+    var body: some View {
+        let catalog = session.bdmvCatalog
+        // A playlist opened by its .mpls can be a filtered stub, so keep it selectable here.
+        let choices = (catalog?.playlists ?? []).contains(playlist) ? catalog?.playlists ?? [] : [playlist] + (catalog?.playlists ?? [])
+        Form {
+            Section("Disc") {
+                LabeledContent("Volume", value: catalog?.rootURL.lastPathComponent ?? "Untitled")
+                LabeledContent("Playlists", value: "\(catalog?.playlists.count ?? 0) after stub and duplicate filtering")
+            }
+            Section("Playlist") {
+                Picker("Playlist", selection: Binding(get: { playlist.playlistID }, set: { session.selectPlaylist($0) })) {
+                    ForEach(choices) { item in
+                        Text("\(item.fileName)  ·  \(Timecode.short(item.duration.milliseconds / 1_000))").tag(item.playlistID)
+                    }
+                }
+                .hoverHelp(.bdmvPlaylist)
+                Picker("Angle", selection: Binding(get: { session.angle }, set: { session.selectAngle($0) })) {
+                    ForEach(1...max(1, playlist.angleCount), id: \.self) { Text("Angle \($0)").tag($0) }
+                }
+                .disabled(playlist.angleCount < 2)
+                .hoverHelp(.bdmvAngle)
+                if let video = playlist.videoTracks.first {
+                    LabeledContent("Video", value: [video.codec.uppercased(), video.format, video.frameRate].compactMap { $0 }.joined(separator: "  "))
+                }
+                LabeledContent("Streams", value: "\(playlist.audioTracks.count) audio, \(playlist.subtitleTracks.count) subtitle")
+                    .hoverHelp(.bdmvTracks)
+            }
+            Section("PlayItems") {
+                ForEach(playlist.playItems) { item in
+                    let clip = item.angleClipIDs.indices.contains(session.angle - 1) ? item.angleClipIDs[session.angle - 1] : item.clipID
+                    let start = item.startTime.milliseconds / 1_000
+                    let range = "\(Timecode.format(Double(item.inTime) / 45_000)) to \(Timecode.format(Double(item.outTime) / 45_000))"
+                    Button {
+                        session.seek(toSeconds: start)
+                    } label: {
+                        HStack {
+                            Text("\(item.index + 1)  ·  \(clip).m2ts")
+                            Spacer()
+                            Text(Timecode.short(start)).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverHelp(.segment(item.index + 1, clip: clip, range: range))
+                }
+            }
+            ChapterSection(session: session)
+            DiscExportSection(
+                session: session, whole: PillOption(true, "Whole Playlist", .exportWholePlaylist),
+                chapterCount: playlist.chapters.count, resetKey: playlist.playlistID, exportTip: .exportBDMV,
+                footnote: "Stream copy without re-encoding: the main video, every audio stream (LPCM as big-endian PCM), PGS subtitles, STN languages and playlist chapters."
+            )
+        }
+    }
+}
+
+private struct ChapterSection: View {
+    let session: Session
+
+    var body: some View {
+        Section("Chapters") {
+            ForEach(session.chapters) { chapter in
+                Button {
+                    session.seek(toSeconds: chapter.seconds)
+                } label: {
+                    HStack {
+                        Text(chapter.title)
+                        Spacer()
+                        Text(Timecode.short(chapter.seconds)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverHelp(.chapter(chapter.id, at: Timecode.short(chapter.seconds)))
+            }
+        }
+    }
+}
+
+private struct DiscExportSection: View {
+    let session: Session
+    let whole: PillOption<Bool>
+    let chapterCount: Int
+    let resetKey: Int
+    let exportTip: HoverTip
+    let footnote: String
+    @State private var wholeRange = true
+    @State private var first = 1
+    @State private var last = 1
+
+    var body: some View {
+        Section("Lossless MKV Export") {
+            PillRow(label: "Range", selection: $wholeRange, options: [whole, PillOption(false, "Chapters", .exportChapters)])
+            if !wholeRange {
+                Stepper("From chapter \(first)", value: $first, in: 1...max(1, last))
+                    .hoverHelp(.exportBounds)
+                Stepper("To chapter \(last)", value: $last, in: first...max(first, chapterCount))
+                    .hoverHelp(.exportBounds)
+            }
+            if let progress = session.exportProgress {
+                HStack {
+                    ProgressView(value: progress)
+                    Button("Cancel") { session.cancelExport() }
+                        .hoverHelp(.cancelExport)
+                }
+            } else {
+                Button("Export MKV…") { session.exportDisc(chapters: wholeRange ? nil : first...last) }
+                    .hoverHelp(exportTip)
+            }
+            Footnote(footnote)
+        }
+        .onChange(of: resetKey, initial: true) {
+            first = 1
+            last = max(1, chapterCount)
         }
     }
 }

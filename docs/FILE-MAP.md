@@ -8,6 +8,7 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | ReelEngine | `Sources/ReelEngine/PlaybackEngine.swift` | `PlaybackEngine` (synchronizer clock, seek, tracks), `EngineCounters` |
 | ReelEngine | `Sources/ReelEngine/PlaybackEngine+Embedded.swift`, `+TimelineAudio.swift` | Embedded seams for PsychoFrame, `ExternalAudioInput` |
 | ReelEngine | `Sources/ReelEngine/Demuxer.swift`, `PacketStore.swift`, `SeekExecutor.swift` | `Demuxer`, reader `MediaSource`, `InputFormatOptions`, `Packet`, seek landing |
+| ReelEngine | `Sources/ReelEngine/Demuxer+BDMV.swift` | `PlayItemTimeline`, `PlayItemSplicer` (Blu-ray PlayItem trim, rebase and seek), `readFrame(into:)` |
 | ReelEngine | `Sources/ReelEngine/VTVideoDecoder.swift`, `SoftwareVideoDecoder.swift`, `+Native.swift` | VideoToolbox and libavcodec decode, raw fields and native YCbCr |
 | ReelEngine | `Sources/ReelEngine/VideoOutput.swift`, `VideoOutput+Overrides.swift` | `VideoOutput`, `PresentationOrderer`, color and display override seams |
 | ReelEngine | `Sources/ReelEngine/AudioDecoder.swift`, `AudioOutput.swift`, `AudioResampler.swift` | Audio decode and the renderer (silent unless the host enables output) |
@@ -30,13 +31,15 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | PsychoFrame | `Sources/PsychoFrame/LiveASSEngine.swift`, `SubtitleTypes.swift`, `EmbeddedSubtitleStream.swift` | Per-player libass, `LiveASSSlot`, `RenderedSubtitleRect` |
 | PsychoFrame | `Sources/PsychoFrame/DVDTypes.swift`, `DVDSelection.swift`, `DVDSourceProvider.swift` | `DVDCatalog`, `DVDFolderResolver.resolve`, `ResolvedMediaSelection` |
 | PsychoFrame | `Sources/PsychoFrame/DVDTitleExporter.swift`, `LosslessClip.swift`, `MediaProber.swift` | `exportDVDTitleLossless`, `exportLosslessClip`, `PsychoFrameTools.probe` |
+| PsychoFrame | `Sources/PsychoFrame/BDMVTypes.swift`, `BDMVSourceProvider.swift`, `BDMVSelection.swift` | `BDMVCatalog`, MPLS/CLPI parsers, `FolderBDMVSourceProvider`, `selectingPlaylist`, `catalogBDMV` |
+| PsychoFrame | `Sources/PsychoFrame/BDMVPlaylistExporter.swift` | `exportBDMVPlaylistLossless` (MKV, LPCM rewrap, PGS merge); format notes in `docs/reference/bdmv.md` |
 | Harness | `Examples/PsychoFrameHarness/Package.swift`, `.swiftlint.yml` | Separate package (testing and inspection only), child lint config; root manifest never references it |
 | Harness | `.../Sources/PsychoFrameHarness/Entry.swift` | `Entry.main`: `--self-test`, `--smoke-test`, `--snapshot`, else the window |
 | Harness | `.../Sources/PsychoFrameHarness/HarnessApp.swift` | `HarnessApp`, `HarnessDelegate` (Open With, About), `HarnessCommands` menus |
-| Harness | `.../Sources/PsychoFrameHarness/Session.swift` | `Session`, `EngineOptions`, `InspectorTab`, DVD title, angle and export |
+| Harness | `.../Sources/PsychoFrameHarness/Session.swift` | `Session`, `EngineOptions`, `InspectorTab`, DVD title and BDMV playlist, angle and export |
 | Harness | `.../Sources/PsychoFrameHarness/Workspace.swift`, `TopBar.swift`, `TransportBar.swift` | Stage, `Guides`, `HarnessGlass`, docked `TopBar`, `TransportBar`, leaf `ClockReadout` and `Playhead` |
-| Harness | `.../Sources/PsychoFrameHarness/HoverHelp.swift`, `PillPicker.swift`, `HelpCatalog.swift` | `hoverHelp(_:)`, `HoverHelpCenter` and overlay, per-option `PillPicker`, every `HoverTip` text |
-| Harness | `.../Sources/PsychoFrameHarness/Inspector.swift` | Picture, Tracks, DVD and Telemetry panes |
+| Harness | `.../Sources/PsychoFrameHarness/HoverHelp.swift`, `PillPicker.swift`, `HelpCatalog.swift` | `hoverHelp(_:)`, `hoverHelpRegion(_:)`, `HoverTipLayout` (no-cover placement), `PillPicker`, every `HoverTip` |
+| Harness | `.../Sources/PsychoFrameHarness/Inspector.swift` | Picture, Tracks, Disc (DVD and BDMV browsers) and Telemetry panes |
 | Harness | `.../Sources/PsychoFrameHarness/Shortcuts.swift`, `SidecarSubtitle.swift` | `PlayerShortcut`, focus-safe `KeyRouter`, sidecar to ASS conversion |
 | Harness | `.../Sources/PsychoFrameHarness/Verification.swift`, `Snapshots.swift`, `Fixtures.swift` | Headless checks, offscreen snapshots, synthetic media |
 | scripts | `scripts/deps.sh`, `scripts/package-xcframework.sh` | Static arm64 FFmpeg and libass, `PsychoFrameDeps.xcframework` (do not edit casually) |
@@ -44,6 +47,6 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | scripts | `scripts/upstream-triage.sh` | Monthly `sdusteric/reel` triage and the merge gate commands |
 | scripts | `scripts/package-harness-app.sh` | Builds `build/PsychoFrameHarness.app` (Info.plist, `.icns`, ad-hoc seal) |
 | scripts | `scripts/check.sh`, `accept.sh`, `bundle.sh`, `release.sh`, `shots.sh` | Upstream Reel app gates; skipped paths, not part of Psycho Frame |
-| Tests | `Tests/PsychoFrameTests/` | Swift Testing suites per feature; `SyntheticDVDFixture.swift` is shared with the harness |
+| Tests | `Tests/PsychoFrameTests/` | Swift Testing suites per feature; `SyntheticDVDFixture.swift` and `SyntheticBDMVFixture.swift` are shared with the harness |
 | Tests | `Tests/ReelCoreTests/`, `Tests/ReelEngineTests/` | Upstream suites; run ReelEngineTests only for engine changes |
 | Tests | `Tests/ReelTests/`, `Tests/ReelUITests/` | Upstream app tests, outside the manifest |

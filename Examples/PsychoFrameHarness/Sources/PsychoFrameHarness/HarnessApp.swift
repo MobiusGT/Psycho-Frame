@@ -58,7 +58,7 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate {
     static func showAbout() {
         let credits = NSAttributedString(
             string: "\(purpose). Not a general-purpose media player.\n"
-                + "Exercises the PsychoFrame library: geometry, subtitles, DVD and telemetry.",
+                + "Exercises the PsychoFrame library: geometry, subtitles, DVD, Blu-ray and telemetry.",
             attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
                          .foregroundColor: NSColor.secondaryLabelColor]
         )
@@ -84,7 +84,7 @@ struct HarnessCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open Media…") { session.choose(.media) }
                 .keyboardShortcut("o")
-            Button("Open DVD Folder or ISO…") { session.choose(.disc) }
+            Button("Open Disc…") { session.choose(.disc) }
                 .keyboardShortcut("o", modifiers: [.shift, .command])
             Divider()
             Button("Load Subtitle File…") { session.choose(.subtitle) }

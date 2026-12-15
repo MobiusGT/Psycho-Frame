@@ -9,6 +9,8 @@ struct TopBar: View {
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.snapshotRendering) private var snapshot
     @Environment(\.displayScale) private var scale
+    /// Full screen hides the window buttons, so their inset collapses.
+    @State private var fullScreen = false
 
     /// Matches the hidden title bar strip, so the window buttons center on the bar (measured on macOS 27).
     static let height: CGFloat = 32
@@ -16,7 +18,7 @@ struct TopBar: View {
     static let windowButtonsWidth: CGFloat = 80
 
     var body: some View {
-        TopBarLayout(leadingInset: Self.windowButtonsWidth, trailingInset: 10, spacing: 16) {
+        TopBarLayout(leadingInset: fullScreen ? 10 : Self.windowButtonsWidth, trailingInset: 10, spacing: 16) {
             LeadingGroup(session: session)
             CenterTitle(session: session)
             TrailingGroup(session: session, player: session.player)
@@ -31,6 +33,13 @@ struct TopBar: View {
         }
         .overlay(alignment: .leading) {
             if snapshot { WindowButtonMarks() }
+        }
+        .hoverHelpRegion(.topBar)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+            fullScreen = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+            fullScreen = false
         }
     }
 }
@@ -77,9 +86,9 @@ private struct LeadingGroup: View {
             Button { session.choose(.media) } label: { Label("Open Media", systemImage: "film") }
                 .buttonStyle(BarButtonStyle())
                 .hoverHelp(.openMedia)
-            Button { session.choose(.disc) } label: { Label("Open DVD", systemImage: "opticaldisc") }
+            Button { session.choose(.disc) } label: { Label("Open Disc", systemImage: "opticaldisc") }
                 .buttonStyle(BarButtonStyle())
-                .hoverHelp(.openDVD)
+                .hoverHelp(.openDisc)
             if session.loaded {
                 BarDivider()
                 SubtitleToggles(session: session, player: session.player)

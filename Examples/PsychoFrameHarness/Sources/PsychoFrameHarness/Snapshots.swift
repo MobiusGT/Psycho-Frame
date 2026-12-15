@@ -1,3 +1,4 @@
+import PsychoFrame
 import SwiftUI
 
 @MainActor
@@ -13,6 +14,9 @@ enum Snapshots {
             session.tab = scene.tab ?? .picture
             session.guides = !scene.inspecting
             session.boxes = !scene.inspecting
+            let disc = scene.bluRay ? try await SyntheticBDMVFixture() : nil
+            defer { withExtendedLifetime(disc) {} }
+            if let disc { session.previewDisc(try await DVDFolderResolver.resolve([disc.discRootURL])) }
             let size = scene.size
             let view = Workspace(session: session).environment(\.colorScheme, .dark).environment(\.snapshotRendering, true)
                 .environment(\.pinnedHoverTip, scene.tip)
@@ -46,16 +50,21 @@ private struct SnapshotScene {
     var empty = false
     var tab: InspectorTab?
     var tip: String?
-    var size = CGSize(width: 1280, height: 780)
+    var bluRay = false
+    var size = CGSize(width: 1280, height: 800)
 
-    /// The tip scenes pin one hover tip each: a per-option tip, the right-edge clamp, the flip
-    /// above the transport. "narrow" is the window's minimum size.
+    /// The tip scenes pin one hover tip each: inspector tips open left of the panel, top bar tips
+    /// below the bar, transport tips above the bar and its time preview. 960 x 600 is the minimum.
     static let all: [SnapshotScene] = [
         .init(name: "main", tab: .picture), .init(name: "tracks", tab: .tracks),
-        .init(name: "inspect", inspecting: true, tab: .telemetry), .init(name: "dvd", tab: .dvd),
-        .init(name: "empty", empty: true),
+        .init(name: "inspect", inspecting: true, tab: .telemetry), .init(name: "disc", tab: .disc, bluRay: true),
+        .init(name: "disc-empty", tab: .disc), .init(name: "empty", empty: true),
         .init(name: "tip-option", tab: .picture, tip: HoverTip.decoderRaw.title),
-        .init(name: "tip-bar", inspecting: true, tip: HoverTip.inspector.title),
+        .init(name: "tip-inspector", inspecting: true, tab: .picture, tip: HoverTip.panX.title),
+        .init(name: "tip-inspector-narrow", inspecting: true, tab: .picture, tip: HoverTip.zoom.title,
+              size: CGSize(width: 960, height: 600)),
+        .init(name: "tip-disc", tab: .disc, tip: HoverTip.bdmvPlaylist.title, bluRay: true),
+        .init(name: "tip-bar", inspecting: true, tab: .picture, tip: HoverTip.inspector.title),
         .init(name: "tip-transport", tab: .tracks, tip: HoverTip.scrubber.title),
         .init(name: "narrow", inspecting: true, tab: .picture, size: CGSize(width: 960, height: 600)),
     ]

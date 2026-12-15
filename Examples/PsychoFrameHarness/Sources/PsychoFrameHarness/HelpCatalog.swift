@@ -6,14 +6,14 @@ extension HoverTip {
 
     static let openMedia = HoverTip("Open Media", shortcut: "⌘O",
         "Opens one or more video files for inspection. You can also drop files on the stage.")
-    static let openDVD = HoverTip("Open DVD", shortcut: "⇧⌘O",
-        "Opens a VIDEO_TS folder, a UDF disc image or paired IFO, BUP and VOB files, then lists the titles in the DVD tab.")
+    static let openDisc = HoverTip("Open Disc", shortcut: "⇧⌘O",
+        "Opens a DVD (VIDEO_TS folder, disc image or IFO, BUP and VOB files) or a decrypted Blu-ray (disc folder, BDMV folder or .mpls), then lists it in the Disc tab.")
     static let subtitlesQuick = HoverTip("Subtitles", shortcut: PlayerShortcut.subtitles.display,
         "Shows or hides the embedded subtitle track and the live ASS overlay together.")
     static let loadSubtitle = HoverTip("Load Subtitle File",
         "Loads an .ass, .ssa, .srt or .vtt file into the active live ASS slot. The video keeps playing.")
     static let mediaTitle = HoverTip("Active Media",
-        "The file or DVD title loaded in this window. Open or drop new media to replace it.")
+        "The file, DVD title or Blu-ray playlist loaded in this window. Open or drop new media to replace it.")
     static let purpose = HoverTip("Testing & Inspection Harness Only",
         "This window exercises the PsychoFrame library for frame inspection. It is not a general-purpose media player.")
     static let zoomReset = HoverTip("Reset Zoom", shortcut: "⌘0",
@@ -21,7 +21,7 @@ extension HoverTip {
     static let overlays = HoverTip("Safe Area and Subtitle Bounds", shortcut: PlayerShortcut.overlays.display,
         "Draws the 93% action-safe (white) and 90% title-safe (cyan) bounds and outlines each subtitle. Overlapping subtitles turn red.")
     static let inspector = HoverTip("Inspector", shortcut: "⌘I",
-        "Shows or hides the panel with picture, track, DVD and telemetry controls.")
+        "Shows or hides the panel with picture, track, disc and telemetry controls.")
 
     // MARK: Transport
 
@@ -58,7 +58,7 @@ extension HoverTip {
         switch tab {
         case .picture: HoverTip("Picture", "Decoder, deinterlacing, crop, aspect, scaling, zoom and color overrides.")
         case .tracks: HoverTip("Tracks", "Audio and subtitle tracks, the live ASS A/B editor, fonts and overlays.")
-        case .dvd: HoverTip("DVD", "Disc titles, angles, chapters and lossless MKV export.")
+        case .disc: HoverTip("Disc", "DVD titles or Blu-ray playlists, with angles, chapters and lossless MKV export.")
         case .telemetry: HoverTip("Telemetry", "Live pipeline, color and frame metrics, A-B range, off-clock capture and the self-test.")
         }
     }
@@ -159,7 +159,7 @@ extension HoverTip {
     static let subtitleBounds = HoverTip("Subtitle Bounds",
         "Outlines each rendered subtitle in yellow. Subtitles that overlap turn red.")
 
-    // MARK: DVD
+    // MARK: Disc
 
     static let dvdCSS = HoverTip("libdvdcss",
         "Whether a user-installed libdvdcss was found. PsychoFrame never bundles it, and encrypted discs need it.")
@@ -168,11 +168,24 @@ extension HoverTip {
     static let dvdAngle = HoverTip("Angle",
         "Switches camera angles on multi-angle titles. Disabled when the title has one angle.")
     static let exportWhole = HoverTip("Whole Title", "Exports every chapter of the current title.")
+    static let exportWholePlaylist = HoverTip("Whole Playlist", "Exports every PlayItem of the current playlist, start to end.")
     static let exportChapters = HoverTip("Chapter Range", "Exports only the chapters from the first to the last chapter set below.")
     static let exportBounds = HoverTip("Chapter Bounds", "First and last chapter included in the export.")
     static let exportMKV = HoverTip("Export MKV",
         "Writes the title to a Matroska file by stream copy: MPEG-2 with RFF flags, every audio stream, VobSub with its palette and chapters. Nothing is re-encoded.")
-    static let cancelExport = HoverTip("Cancel Export", "Stops the running export.")
+    static let cancelExport = HoverTip("Cancel Export", "Stops the running export and removes the partial file.")
+    static let bdmvPlaylist = HoverTip("Playlist",
+        "Chooses the .mpls playlist to play. Stubs under 5 seconds and duplicates are left out, and the longest is chosen first.")
+    static let bdmvAngle = HoverTip("Angle",
+        "Switches the clip used for multi-angle PlayItems. Disabled when the playlist has one angle.")
+    static let bdmvTracks = HoverTip("STN Streams",
+        "Streams the playlist declares in its STN table, with the languages shown in the Tracks tab.")
+    static let exportBDMV = HoverTip("Export MKV",
+        "Writes the playlist to a Matroska file by stream copy: the video, every audio stream (LPCM as PCM), PGS subtitles, languages and chapters. Nothing is re-encoded.")
+
+    static func segment(_ index: Int, clip: String, range: String) -> HoverTip {
+        HoverTip("PlayItem \(index)", "Seeks to where clip \(clip).m2ts starts on the timeline. It plays \(range) of that clip.")
+    }
 
     static func chapter(_ index: Int, at time: String) -> HoverTip {
         HoverTip("Chapter \(index)", "Seeks to the start of chapter \(index) at \(time).")
@@ -210,7 +223,7 @@ extension HoverTip {
         "Memory held by cached frames, against the buffer's cap. The buffer empties under memory pressure.")
     static let libraryVersion = HoverTip("PsychoFrame Version", "Version of the linked PsychoFrame library.")
     static let ffmpegFlavor = HoverTip("FFmpeg Flavor",
-        "GPL builds include libdvdread and libdvdnav for DVD support. LGPL builds leave them out.")
+        "GPL builds include libdvdread and libdvdnav for DVD support. LGPL builds leave them out. Blu-ray folders work in both.")
     static let abRange = HoverTip("A, B and Pre-roll",
         "Start and end of the range and the lead-in played before A, in milliseconds.")
     static let abLoop = HoverTip("Loop", "Repeats the A-B range until you pause or seek.")
@@ -221,5 +234,5 @@ extension HoverTip {
     static let capture = HoverTip("Off-Clock Capture",
         "Decodes the frame at that time on a separate path and shows it, without moving the playback clock.")
     static let selfTest = HoverTip("Run Automated Self-Test",
-        "Generates synthetic media and checks decoding, seeking, stepping, subtitles and DVD support. Progress shows below.")
+        "Generates synthetic media and checks decoding, seeking, stepping, subtitles, DVD and Blu-ray support. Progress shows below.")
 }

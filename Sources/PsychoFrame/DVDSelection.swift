@@ -2,7 +2,8 @@ import Foundation
 import Synchronization
 
 extension DVDFolderResolver {
-    /// Resolves one ordinary file, a disc, or a selection of sibling DVD files.
+    /// Resolves one ordinary file, a DVD or Blu-ray disc, or a selection of sibling DVD files.
+    /// A Blu-ray root, `BDMV` folder or `.mpls` file resolves to a playlist with its catalog.
     @concurrent
     public static func resolve(_ urls: [URL], dvdCSSLibraryPath: URL? = nil) async throws -> ResolvedMediaSelection {
         try Task.checkCancellation()
@@ -28,6 +29,9 @@ extension DVDFolderResolver {
             throw PsychoFrameError.invalidDVDFolder("Select local files or a DVD folder.")
         }
         let ext = first.pathExtension.lowercased()
+        if effectiveURLs.count == 1, let location = BDMVFolderResolver.locate(first) {
+            return try BDMVFolderResolver.selection(location)
+        }
         if effectiveURLs.count == 1,
            try ext == "iso" || first.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
             if let mixedVideoTS = mixedCaseVideoTSDirectory(forDroppedFolder: first) {
