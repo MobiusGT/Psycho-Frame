@@ -53,7 +53,7 @@ enum OpenKind {
 @MainActor @Observable
 final class Session {
     static let speeds: [Double] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
-    static let maxZoom = 4.0
+    static let maxZoom = StageZoom.maxZoom
     static let zoomStep = 0.25
     static let volumeStep: Float = 0.05
 
@@ -81,12 +81,17 @@ final class Session {
     var burstPeak: Float?
     private(set) var flash: Flash?
     private(set) var exportProgress: Double?
+    /// The picture area in points, reported by the stage. Pan limits depend on it.
+    @ObservationIgnored var stageSize = CGSize.zero
     let mock: Bool
     private let mockEmpty: Bool
     @ObservationIgnored private var transportTask: Task<Void, Never>?
     @ObservationIgnored private var chapterTask: Task<Void, Never>?
     @ObservationIgnored private var exportTask: Task<Void, Never>?
     @ObservationIgnored private var flashTask: Task<Void, Never>?
+    /// The transform when the current trackpad pinch began. A cancelled pinch leaves it set until
+    /// the next pinch replaces it, which is harmless because only pinch ticks read it.
+    @ObservationIgnored private var pinchBaseline: ViewportTransform?
 
     static func interactiveConfiguration(_ options: EngineOptions = .init()) -> PsychoFrameConfiguration {
         .harness(decoder: options.decoder, audio: true, burst: options.stepAudio, peaks: options.waveform,
@@ -286,12 +291,45 @@ final class Session {
 
     // MARK: Picture
 
+    /// Zoom and pan limits for the open video on the current stage.
+    var stageZoom: StageZoom {
+        StageZoom(fitted: player.viewportGeometry?.baseContentRect(in: stageSize).size ?? .zero, stage: stageSize)
+    }
+
     func zoom(by delta: Double) {
-        var transform = player.viewportTransform
-        transform.zoom = min(Self.maxZoom, max(1, transform.zoom + delta))
-        if transform.zoom == 1 { transform.pan = .zero }
+        let current = player.viewportTransform
+        let transform = stageZoom.zoomed(current, to: current.zoom + delta)
         player.viewportTransform = transform
         show("Zoom \(Int((transform.zoom * 100).rounded()))%", symbol: delta > 0 ? "plus.magnifyingglass" : "minus.magnifyingglass")
+    }
+
+    /// Stage drag: moves the picture by `delta`, never past the stage edges. Nothing pans at 100%.
+    func pan(by delta: CGSize) {
+        guard player.viewportTransform.zoom > 1 else { return }
+        let next = stageZoom.panned(player.viewportTransform, by: delta)
+        if next != player.viewportTransform { player.viewportTransform = next }
+    }
+
+    func beginPinch() {
+        pinchBaseline = player.viewportTransform
+    }
+
+    /// One pinch tick. Every tick scales from the baseline, so rounding never accumulates.
+    func pinch(_ magnification: Double) {
+        guard let baseline = pinchBaseline else { return }
+        let next = stageZoom.pinched(from: baseline, magnification: magnification)
+        if next != player.viewportTransform { player.viewportTransform = next }
+    }
+
+    /// The release can carry a magnification the last tick never saw, so it is applied with the same
+    /// math before the single banner for the whole gesture.
+    func endPinch(_ magnification: Double) {
+        guard let baseline = pinchBaseline else { return }
+        pinchBaseline = nil
+        let next = stageZoom.pinched(from: baseline, magnification: magnification)
+        if next != player.viewportTransform { player.viewportTransform = next }
+        show("Zoom \(Int((next.zoom * 100).rounded()))%",
+             symbol: next.zoom < baseline.zoom ? "minus.magnifyingglass" : "plus.magnifyingglass")
     }
 
     func resetZoom() {
@@ -639,5 +677,60 @@ final class Session {
             if report.passed { testStatus = report.summary }
             testing = false
         }
+    }
+}
+
+/// Pure zoom and pan math for the stage, shared by the trackpad pinch, the picture drag and the zoom
+/// shortcuts. Pan limits use the formula of `ViewportTransform.clamped`, so the stored pan is the pan
+/// the viewport draws, and the inspector sliders never show an offset the picture ignores.
+struct StageZoom {
+    static let maxZoom = 4.0
+    /// A zoom this close to 100% lands on 100%, so pinching back down recenters and hides Reset.
+    static let snap = 0.005
+
+    /// The unzoomed, aspect-fitted picture size and the stage size, in points.
+    let fitted: CGSize
+    let stage: CGSize
+
+    /// Half the zoomed picture's overflow past the stage on each axis. Zero without geometry.
+    func panLimit(at zoom: Double) -> CGSize {
+        guard fitted.width > 0, fitted.height > 0, stage.width > 0, stage.height > 0 else { return .zero }
+        return CGSize(width: max(0, (fitted.width * zoom - stage.width) / 2),
+                      height: max(0, (fitted.height * zoom - stage.height) / 2))
+    }
+
+    /// `pan` held inside the limit at `zoom`, and always centered at 100%.
+    func clampedPan(_ pan: CGPoint, at zoom: Double) -> CGPoint {
+        guard zoom > 1 else { return .zero }
+        let limit = panLimit(at: zoom)
+        func clamp(_ value: CGFloat, _ bound: CGFloat) -> CGFloat {
+            value.isFinite ? min(bound, max(-bound, value)) : 0
+        }
+        return CGPoint(x: clamp(pan.x, limit.width), y: clamp(pan.y, limit.height))
+    }
+
+    /// Zooms about the stage center: the pan scales with the zoom so the centered detail stays put,
+    /// then clamps to the new limit. A NaN target keeps the current zoom.
+    func zoomed(_ transform: ViewportTransform, to zoom: Double) -> ViewportTransform {
+        let from = transform.zoom
+        var target = zoom.isNaN ? from : min(Self.maxZoom, max(1, zoom))
+        if target - 1 < Self.snap { target = 1 }
+        let start = clampedPan(transform.pan, at: from)
+        let scale = target / from
+        return ViewportTransform(zoom: target, pan: clampedPan(CGPoint(x: start.x * scale, y: start.y * scale), at: target))
+    }
+
+    /// The transform for a pinch that began at `baseline`. A magnification that is not a positive
+    /// finite number keeps the baseline.
+    func pinched(from baseline: ViewportTransform, magnification: Double) -> ViewportTransform {
+        let factor = magnification.isFinite && magnification > 0 ? magnification : 1
+        return zoomed(baseline, to: baseline.zoom * factor)
+    }
+
+    /// Moves the pan by `delta` at the current zoom, starting from the pan the viewport draws.
+    func panned(_ transform: ViewportTransform, by delta: CGSize) -> ViewportTransform {
+        let start = clampedPan(transform.pan, at: transform.zoom)
+        let moved = CGPoint(x: start.x + delta.width, y: start.y + delta.height)
+        return ViewportTransform(zoom: transform.zoom, pan: clampedPan(moved, at: transform.zoom))
     }
 }

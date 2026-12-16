@@ -90,7 +90,7 @@ extension HoverTip {
     static let scalingNearest = HoverTip("Nearest Scaling",
         "Nearest-neighbor scaling without blur, for inspecting single scanlines and pixels at 200% to 400% zoom.")
     static let zoom = HoverTip("Zoom", shortcut: "⌘+ ⌘-",
-        "Magnifies the picture from 100% to 400% in 25% steps. Decoding is unchanged.")
+        "Magnifies the picture from 100% to 400% in 25% steps, or smoothly with a trackpad pinch on the picture. Decoding is unchanged.")
     static let panX = HoverTip("Pan X", "Moves the zoomed picture left or right. Available above 100% zoom.")
     static let panY = HoverTip("Pan Y", "Moves the zoomed picture up or down. Available above 100% zoom.")
     static let colorReset = HoverTip("Reset Color",

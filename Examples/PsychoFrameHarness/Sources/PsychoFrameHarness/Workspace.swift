@@ -118,7 +118,10 @@ private final class IdleTimer {
 private struct Picture: View {
     let session: Session
     @State private var content = CGRect.zero
-    @GestureState private var panStart: CGPoint?
+    /// Drag translation already applied to the pan.
+    @GestureState private var dragged: CGSize?
+    @GestureState private var pinching = false
+    @Environment(HoverHelpCenter.self) private var hoverHelp: HoverHelpCenter?
     @Environment(\.displayScale) private var scale
 
     var body: some View {
@@ -140,10 +143,15 @@ private struct Picture: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .contentShape(Rectangle())
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { session.stageSize = $0 }
         // Only the picture: the transport, top bar and inspector sit outside this view, and the
-        // empty stage buttons are not shown while the gesture is enabled.
-        .gesture(stageGesture, isEnabled: !session.mock && session.loaded && session.hasVideo)
+        // empty stage buttons are not shown while the gestures are enabled.
+        .gesture(stageGesture, isEnabled: interactive)
+        // Beside the clicks and the drag, so a pinch never waits for them to fail or delays them.
+        .simultaneousGesture(pinchGesture, isEnabled: interactive)
     }
+
+    private var interactive: Bool { !session.mock && session.loaded && session.hasVideo }
 
     /// Double-click toggles full screen like Control-Command-F. A single click ends text editing so
     /// player shortcuts work again. A drag takes precedence once it crosses the pan threshold.
@@ -152,23 +160,30 @@ private struct Picture: View {
             .onEnded { HarnessDelegate.toggleFullScreen() }
             .exclusively(before: TapGesture().onEnded { NSApp.keyWindow?.makeFirstResponder(nil) })
         return DragGesture(minimumDistance: 4)
-            .updating($panStart) { _, start, _ in
-                if start == nil { start = session.player.viewportTransform.pan }
+            .updating($dragged) { value, applied, _ in
+                // Only the movement since the last tick, so a pinch or a shortcut mid-drag never
+                // sends the picture back to where the drag began.
+                let last = applied ?? .zero
+                applied = value.translation
+                guard !pinching else { return }
+                session.pan(by: CGSize(width: value.translation.width - last.width,
+                                       height: value.translation.height - last.height))
             }
-            .onChanged { value in pan(by: value.translation) }
             .exclusively(before: clicks)
     }
 
-    private func pan(by translation: CGSize) {
-        let player = session.player
-        guard player.viewportTransform.zoom > 1 else { return }
-        let start = panStart ?? player.viewportTransform.pan
-        // Same limits as the inspector's pan sliders.
-        let limit = CGSize(width: max(1, player.videoContentRect.width / 2), height: max(1, player.videoContentRect.height / 2))
-        var transform = player.viewportTransform
-        transform.pan = CGPoint(x: min(limit.width, max(-limit.width, start.x + translation.width)),
-                                y: min(limit.height, max(-limit.height, start.y + translation.height)))
-        player.viewportTransform = transform
+    /// Trackpad pinch: the baseline is taken once per gesture and every tick scales from it. The
+    /// release applies its own magnification with the same math and shows the only banner.
+    private var pinchGesture: some Gesture {
+        MagnifyGesture()
+            .updating($pinching) { _, active, _ in
+                guard !active else { return }
+                active = true
+                hoverHelp?.dismiss()
+                session.beginPinch()
+            }
+            .onChanged { session.pinch($0.magnification) }
+            .onEnded { session.endPinch($0.magnification) }
     }
 }
 

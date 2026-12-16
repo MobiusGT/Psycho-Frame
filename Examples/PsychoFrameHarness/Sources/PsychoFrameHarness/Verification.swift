@@ -321,6 +321,7 @@ final class Verification {
                    && player.viewportGeometry?.policy.scalingFilter == .nearest)
         player.viewportDisplayPolicy = .default
         player.viewportTransform = .identity
+        try pinchZoom(player, in: size)
         stage = "Color override"
         player.colorOverride = .init(matrix: .bt709, range: .full)
         let frame = try require(await player.currentFrameSnapshot(), "Missing frame")
@@ -330,6 +331,44 @@ final class Verification {
     }
 
     /// SDR media ignores the toggle; a PQ override makes it HDR, so the toggle then picks EDR or tone mapping.
+    /// Trackpad pinch math on a 1280x720 picture filling a 1280x720 stage, then on the live geometry,
+    /// where the library's own clamp must leave the pinched transform unchanged.
+    private func pinchZoom(_ player: PsychoFrameController, in size: CGSize) throws {
+        stage = "Trackpad pinch zoom"
+        let math = StageZoom(fitted: CGSize(width: 1280, height: 720), stage: CGSize(width: 1280, height: 720))
+        let mid = ViewportTransform(zoom: 3, pan: CGPoint(x: 100, y: 50))
+        let zoomIn = math.pinched(from: mid, magnification: 2)
+        let clampsIn = zoomIn.zoom == StageZoom.maxZoom && math.pinched(from: mid, magnification: 1e9).zoom == StageZoom.maxZoom
+            && abs(zoomIn.pan.x - 400.0 / 3) < 1e-9 && abs(zoomIn.pan.y - 200.0 / 3) < 1e-9
+        let panned = ViewportTransform(zoom: 2, pan: CGPoint(x: 300, y: 100))
+        let clampsOut = [0.25, 0.5, 0.502].allSatisfy { math.pinched(from: panned, magnification: $0) == .identity }
+        let corner = ViewportTransform(zoom: 4, pan: CGPoint(x: 1920, y: -1080))
+        let midRange = math.pinched(from: corner, magnification: 0.375) == ViewportTransform(zoom: 1.5, pan: CGPoint(x: 320, y: -180))
+            && math.pinched(from: .init(zoom: 4, pan: CGPoint(x: 400, y: 200)), magnification: 0.5)
+                == ViewportTransform(zoom: 2, pan: CGPoint(x: 200, y: 100))
+        // A slow pinch out from the corner: the pan shrinks every tick, stays inside the limit and recenters.
+        let ticks = stride(from: 20, through: 5, by: -1).map { math.pinched(from: corner, magnification: Double($0) / 20) }
+        let smooth = zip(ticks, ticks.dropFirst()).allSatisfy { abs($1.pan.x) <= abs($0.pan.x) && abs($1.pan.y) <= abs($0.pan.y) }
+            && ticks.allSatisfy { tick in
+                let limit = math.panLimit(at: tick.zoom)
+                return abs(tick.pan.x) <= limit.width && abs(tick.pan.y) <= limit.height
+            }
+            && ticks.last == .identity
+        let guarded = [Double.nan, .infinity, -.infinity, 0, -1].allSatisfy { math.pinched(from: mid, magnification: $0) == mid }
+        let base = try require(player.viewportGeometry?.baseContentRect(in: size), "Missing viewport geometry")
+        let live = StageZoom(fitted: base.size, stage: size)
+            .pinched(from: .init(zoom: 4, pan: CGPoint(x: 1e6, y: -1e6)), magnification: 0.375)
+        player.viewportTransform = live
+        let parity = live.zoom == 1.5 && live.pan.x > 0 && player.viewportGeometry?.clampedTransform(in: size) == live
+        player.viewportTransform = .identity
+        let failed = [("400% clamp", clampsIn), ("100% clamp and recenter", clampsOut), ("150% pan clamp", midRange),
+                      ("smooth unzoom", smooth), ("invalid magnification", guarded), ("library clamp parity", parity)]
+            .filter { !$0.1 }.map(\.0)
+        try verify(failed.isEmpty, failed.isEmpty
+                   ? "400% and 100% clamps, pan 320, -180 at 150%, \(ticks.count) unzoom ticks, 5 invalid inputs"
+                   : "Failed: " + failed.joined(separator: ", "))
+    }
+
     private func hdrOutput(_ player: PsychoFrameController) async throws {
         stage = "HDR output toggle"
         let shown = try require(await player.currentFrameSnapshot(), "Missing frame")

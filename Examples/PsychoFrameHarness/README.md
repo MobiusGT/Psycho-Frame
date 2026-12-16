@@ -43,8 +43,9 @@ active live ASS slot without unloading it.
 
 Double-click the picture to enter or leave full screen, the same as Control-Command-F. A single
 click on the picture ends text editing so single-key shortcuts work again, and dragging the picture
-pans it above 100% zoom. Clicks on the top bar, transport, inspector and empty-stage buttons keep
-their own behavior.
+pans it above 100% zoom. Pinch the trackpad over the picture to zoom in or out smoothly between 100%
+and 400%. Zooming out keeps the picture against the stage edges and recenters it at 100%. Clicks on
+the top bar, transport, inspector and empty-stage buttons keep their own behavior.
 
 The inspector (Command-I) has four tabs. Picture: decoder, deinterlace (off under raw software
 decode), HDR on or off (native EDR output or tone-mapped SDR for HDR10 and HLG; SDR video is
@@ -75,6 +76,7 @@ Single-key shortcuts never fire while a text field or the ASS editor has focus.
 | S | Show or hide subtitles |
 | [ / ] / \ | Slower / faster / normal speed (0.25x to 2x) |
 | Command-+ / Command-- / Command-0 | Zoom in / out / reset to 100% |
+| Trackpad pinch on the picture | Zoom in or out smoothly (100% to 400%) |
 | C | Cycle crop mode (container crop, raw coded) |
 | D | Toggle deinterlace |
 | G | Safe area and subtitle bounds overlay |
