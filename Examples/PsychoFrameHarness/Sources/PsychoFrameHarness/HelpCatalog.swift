@@ -73,6 +73,10 @@ extension HoverTip {
         "Shows raw woven frames without deinterlacing, so interlaced motion shows 1-pixel combing.")
     static let deinterlaceAutomatic = HoverTip("Automatic Deinterlace", shortcut: PlayerShortcut.deinterlace.display,
         "Runs the GPU deinterlacer on frames flagged as interlaced. Unavailable while Raw Software decode is active.")
+    static let hdrOn = HoverTip("HDR On",
+        "Shows HDR10 and HLG video with native EDR headroom on HDR displays. Subtitles stay at SDR reference white. SDR video is unaffected.")
+    static let hdrOff = HoverTip("HDR Off",
+        "Tone-maps HDR10 and HLG video into SDR, keeping highlight detail instead of clipping it. Subtitles stay at SDR white. SDR video is unaffected.")
     static let cropContainer = HoverTip("Container Crop", shortcut: PlayerShortcut.cycleCrop.display,
         "Applies Matroska PixelCrop insets while keeping the display aspect ratio, matching mpv and IINA.")
     static let cropRaw = HoverTip("Raw Coded", shortcut: PlayerShortcut.cycleCrop.display,

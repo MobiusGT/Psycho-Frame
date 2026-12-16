@@ -5,14 +5,24 @@ import Observation
 import ReelCore
 import ReelEngine
 
+/// An embeddable, main-actor player for frame-accurate inspection of one media source at a time.
+/// Create one per viewport, configure it once with ``PsychoFrameConfiguration``, then ``open(_:)``
+/// media and drive it with ``play()``, ``pause()``, seeks and frame steps. Every instance is isolated:
+/// its own clock, renderer, `libass` instance and caches, with nothing written to disk.
 @Observable
 @MainActor
 public final class PsychoFrameController {
+    /// The settings this player was created with. Create a new controller to change them.
     public let configuration: PsychoFrameConfiguration
+    /// The playback clock. Observe it only in small leaf views, because it ticks during playback.
     public let clock = PlaybackClock()
+    /// Stream information for the open media, or `nil` while nothing is open.
     public internal(set) var mediaInfo: MediaInfo?
+    /// The transport state (`idle`, `opening`, `ready`, `playing`, `paused`, `seeking`, `ended` or `failed`).
     public internal(set) var playbackState: PlaybackState = .idle
+    /// Audio and subtitle track selection for the open media.
     public internal(set) var tracks: TrackState?
+    /// Current playback rate, set through ``setRate(_:)`` (0.25 to 2.0).
     public private(set) var rate: Double = 1
 
     /// Normalized output volume in `0.0...1.0` (default `1.0`). Maps to `PlaybackEngine`'s `0...100`
@@ -36,22 +46,33 @@ public final class PsychoFrameController {
             scheduleAudioControlSync()
         }
     }
+    /// The demux-only packet index once built (requires ``PsychoFrameCapability/packetIndex``).
     public private(set) var packetIndex: VideoPacketIndex?
     /// The Blu-ray catalog of the open playlist, when it was opened with one (requires `.bdmvCatalog`).
     public private(set) var bdmvCatalog: BDMVCatalog?
+    /// The fitted video rectangle inside the viewport container, in points with a top-left origin.
+    /// It includes zoom and pan, so it can extend past the container.
     public internal(set) var videoContentRect: CGRect = .zero {
         didSet {
             if oldValue != videoContentRect { viewportHost?.alignLayers() }
         }
     }
+    /// Field order reported by the open video stream.
     public private(set) var sourceFieldOrder: FieldOrder = .progressive
+    /// Current deinterlace mode. Change it with ``setDeinterlaceMode(_:)``.
     public private(set) var deinterlaceMode: DeinterlaceMode
+    /// The live ASS slot currently shown. Switch with ``setActiveLiveASSSlot(_:)``.
     public internal(set) var activeLiveASSSlot: LiveASSSlot = .primary
+    /// Bounds of the subtitles on screen (requires ``PsychoFrameCapability/subtitleBoundingRects``).
     public internal(set) var renderedSubtitleRects: [RenderedSubtitleRect] = []
+    /// Whether the selected embedded subtitle track is drawn.
     public internal(set) var embeddedSubtitlesVisible: Bool = true
+    /// Whether the active live ASS slot is drawn.
     public internal(set) var liveASSOverrideVisible: Bool = true
+    /// Stream index of the selected embedded subtitle track, or `nil` when none is selected.
     public internal(set) var selectedSubtitleTrackID: StreamID?
 
+    /// Crop, aspect and scaling policy for the picture. Applies live and persists across opens.
     public var viewportDisplayPolicy: ViewportDisplayPolicy {
         didSet {
             guard viewportDisplayPolicy != oldValue else { return }
@@ -62,6 +83,7 @@ public final class PsychoFrameController {
         }
     }
 
+    /// Zoom and pan applied on top of the fitted picture. Applies live and persists across opens.
     public var viewportTransform: ViewportTransform = .identity {
         didSet {
             guard viewportTransform != oldValue else { return }
@@ -76,6 +98,19 @@ public final class PsychoFrameController {
             guard colorOverride != oldValue else { return }
             observation?.setColorOverride(colorOverride)
             scheduleDisplayOverridesSync(reapplyPausedFrame: true)
+            scheduleSubtitleRefresh()
+        }
+    }
+
+    /// Shows HDR10 (PQ) and HLG video with native EDR headroom when `true`; tone-maps it into SDR
+    /// when `false`. Starts from ``PsychoFrameConfiguration/hdrOutputEnabled``, applies live while playing
+    /// or paused, and persists across ``open(_:)`` and ``close()``. SDR sources look the same either way.
+    /// Only on-screen output changes: captures, the frame tap and exports keep their own color handling.
+    public var hdrOutputEnabled: Bool {
+        didSet {
+            guard hdrOutputEnabled != oldValue else { return }
+            applyHDROutputPolicy()
+            scheduleDisplayOverridesSync(reapplyPausedFrame: true, refreshingPausedFrame: true)
             scheduleSubtitleRefresh()
         }
     }
@@ -129,13 +164,17 @@ public final class PsychoFrameController {
     @ObservationIgnored var coalescedSeekTask: Task<Void, Never>?
     @ObservationIgnored var pendingCoalescedSeek: (time: CMTime, exact: Bool)?
     @ObservationIgnored var pendingSeekTargetSeconds: Double?
+    /// The attached external soundtrack, if any.
     public internal(set) var externalAudioSource: ExternalAudioSource?
+    /// Waveform peaks for the active audio track (requires ``PsychoFrameCapability/exactPTSAudioPeaks``).
     public internal(set) var audioPeaks: AudioWaveformPeaks?
 
+    /// Creates an idle player. Nothing decodes or runs in the background until you open media.
     public init(configuration: PsychoFrameConfiguration = .default) {
         self.configuration = configuration
         self.viewportDisplayPolicy = configuration.viewportDisplayPolicy
         self.deinterlaceMode = configuration.deinterlaceMode
+        self.hdrOutputEnabled = configuration.hdrOutputEnabled
     }
 
     isolated deinit {
@@ -174,9 +213,13 @@ public final class PsychoFrameController {
         recomputeVideoContentRect()
     }
 
+    /// Metadata of the most recent presented frame (requires ``PsychoFrameCapability/frameTelemetry``).
     public var latestFrameMetadata: FrameMetadata? { observation?.latest }
+    /// Active decoder and color pipeline (requires ``PsychoFrameCapability/pipelineTelemetry``).
     public var activePipelineInfo: ActivePipelineInfo? { observation?.pipeline }
+    /// Live drop, decode time, frame rate and A/V sync figures (requires ``PsychoFrameCapability/pipelineTelemetry``).
     public var diagnostics: PlaybackDiagnostics? { observation?.diagnostics }
+    /// Occupancy of the decoded frame ring, or `nil` when the ring is off.
     public var gopRingBufferStats: GOPRingBufferStats? { ringBuffer?.stats }
 
     /// True when the probed stream or latest decoded frame reports interlaced fields.
@@ -241,11 +284,16 @@ public final class PsychoFrameController {
         return try await open(.bdmvPlaylist(folderURL: catalog.rootURL, playlistID: playlistID, angle: angle), catalog: nil, bdmvCatalog: catalog)
     }
 
+    /// Opens `source`, replacing any open media, and shows its first frame without playing.
+    /// Per-session state resets: ``colorOverride``, ``deinterlaceMode``, track selection, external audio
+    /// and any A-B range. ``viewportDisplayPolicy``, ``viewportTransform``, ``volume``, ``isMuted`` and
+    /// ``hdrOutputEnabled`` carry over. Throws when the source cannot be read or decoded.
     @discardableResult
     public func open(_ source: MediaSource) async throws -> MediaInfo {
         try await open(source, catalog: nil)
     }
 
+    /// Opens a selection from ``DVDFolderResolver/resolve(_:dvdCSSLibraryPath:)``, reusing its DVD or Blu-ray catalog.
     @discardableResult
     public func load(_ selection: ResolvedMediaSelection) async throws -> MediaInfo {
         try await open(selection.source, catalog: selection.catalog, bdmvCatalog: selection.bdmvCatalog, staging: selection.staging)
@@ -308,6 +356,7 @@ public final class PsychoFrameController {
         // can adopt the very same renderer, including queued and paused samples.
         let targetLayer = displayLayer ?? AVSampleBufferDisplayLayer()
         sessionDisplayLayer = targetLayer
+        hdrOutputLayerPolicy.apply(to: targetLayer)
         let initialVolume = Double(volume) * 100.0
         let initialMuted = effectiveEngineMuted
         let task = Task { [rate, configuration, initialVolume, initialMuted, subtitleEngine] () throws -> MediaInfo in
@@ -485,6 +534,7 @@ public final class PsychoFrameController {
         }
     }
 
+    /// Starts playback on the synchronizer clock. Evicts the decoded frame ring so playback holds no extra frames.
     public func play() async {
         cancelCoalescedSeek()
         guard let engine, opening == nil else { return }
@@ -501,6 +551,7 @@ public final class PsychoFrameController {
         await syncFollowers()
     }
 
+    /// Pauses playback and ends any active A-B range.
     public func pause() async {
         cancelCoalescedSeek()
         cancelActiveRange()
@@ -644,6 +695,7 @@ public final class PsychoFrameController {
         await engine.setMuted(targetMuted)
     }
 
+    /// Closes the media and returns to idle. The mounted viewport and subtitle layer stay attached.
     public func close() async {
         cancelIndexing()
         let staging = dvdStaging

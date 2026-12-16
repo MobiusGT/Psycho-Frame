@@ -6,24 +6,34 @@ import ReelEngine
 
 /// Resident in-memory `libass` script slot for instant zero-reparse A/B subtitle swapping.
 public enum LiveASSSlot: String, Sendable, Hashable, CaseIterable {
+    /// The first live ASS slot (shown by default).
     case primary
+    /// The second live ASS slot, for A/B comparison.
     case secondary
 }
 
 /// Custom font payload registered directly into a controller's isolated `ASS_Library`.
 public enum FontSource: Sendable, Hashable {
+    /// A font file on disk (`.ttf`, `.otf` or `.ttc`).
     case fileURL(URL)
+    /// Font bytes in memory, with the name used in diagnostics.
     case data(name: String, data: Data)
 }
 
 /// Errors thrown by the isolated per-instance subtitle engine.
 public enum SubtitleError: Error, Sendable, Hashable, LocalizedError {
+    /// The per-player `libass` library could not be created.
     case libraryUnavailable
+    /// The per-player `libass` renderer could not be created.
     case rendererUnavailable
+    /// The ASS script could not be parsed.
     case parseFailed(String)
+    /// A font source contained no bytes.
     case emptyFontData(String)
+    /// The subtitle format is not supported.
     case unsupportedFormat(String)
 
+    /// A readable description of the error for display.
     public var errorDescription: String? {
         switch self {
         case .libraryUnavailable:
@@ -49,6 +59,7 @@ public struct RenderedSubtitleRect: Sendable, Hashable {
     /// Normalized bounding rectangle in `[0, 1]` active video coordinates (top-left origin).
     public let normalizedRect: CGRect
 
+    /// Creates a subtitle rectangle.
     public init(videoRect: CGRect, normalizedRect: CGRect) {
         self.videoRect = videoRect
         self.normalizedRect = normalizedRect
@@ -70,9 +81,12 @@ public struct RenderedSubtitleRect: Sendable, Hashable {
 
 /// Independent visibility toggles for embedded container tracks and live in-memory ASS overrides.
 public struct SubtitleVisibility: Sendable, Hashable {
+    /// Whether the selected embedded track is drawn.
     public var embedded: Bool
+    /// Whether the active live ASS slot is drawn.
     public var liveOverride: Bool
 
+    /// Creates visibility settings.
     public init(embedded: Bool = true, liveOverride: Bool = true) {
         self.embedded = embedded
         self.liveOverride = liveOverride
@@ -81,16 +95,27 @@ public struct SubtitleVisibility: Sendable, Hashable {
 
 /// Canonical `YCbCr Matrix` header parsed from an `ASS_Track`.
 public enum ASSYCbCrMatrixHeader: String, Sendable, Hashable, CaseIterable {
+    /// No `YCbCr Matrix` header; `libass` treats the script as TV.601.
     case `default` = "Default"
+    /// A header value `libass` does not recognize.
     case unknown = "Unknown"
+    /// `None`: colors are used as RGB without matrix conversion.
     case none = "None"
+    /// BT.601, limited range.
     case bt601TV = "TV.601"
+    /// BT.601, full range.
     case bt601PC = "PC.601"
+    /// BT.709, limited range.
     case bt709TV = "TV.709"
+    /// BT.709, full range.
     case bt709PC = "PC.709"
+    /// SMPTE 240M, limited range.
     case smpte240mTV = "TV.240M"
+    /// SMPTE 240M, full range.
     case smpte240mPC = "PC.240M"
+    /// FCC, limited range.
     case fccTV = "TV.FCC"
+    /// FCC, full range.
     case fccPC = "PC.FCC"
 
     init(_ raw: ASS_YCbCrMatrix) {
@@ -120,9 +145,12 @@ public struct SubtitleDynamicRangePolicy: Sendable, Hashable {
     /// BT.2408 standard SDR reference white in HDR, matching `HDRToneMapper.referenceWhiteNits`.
     public static let bt2408ReferenceWhiteNits: Double = HDRToneMapper.referenceWhiteNits
 
+    /// Subtitle white luminance in nits (80 to 400). Below 203 nits it dims subtitles over EDR HDR video.
     public let referenceWhiteNits: Double
+    /// True when the video is HDR and shown with EDR headroom.
     public let isVideoHDR: Bool
 
+    /// Creates a policy. `referenceWhiteNits` is clamped to 80 to 400 nits.
     public init(referenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits, isVideoHDR: Bool = false) {
         self.referenceWhiteNits = referenceWhiteNits.isFinite ? min(400.0, max(80.0, referenceWhiteNits)) : Self.bt2408ReferenceWhiteNits
         self.isVideoHDR = isVideoHDR
@@ -177,6 +205,7 @@ public struct SubtitleRenderGeometry: Sendable, Hashable {
     /// Content rect inside the container (points, top-left origin), or `(0, 0, storageW, storageH)` when headless.
     public let videoContentRect: CGRect
 
+    /// Creates render geometry.
     public init(storageSize: VideoSize, renderSize: VideoSize, videoContentRect: CGRect) {
         self.storageSize = storageSize
         self.renderSize = renderSize
@@ -243,13 +272,21 @@ public struct SubtitleRenderGeometry: Sendable, Hashable {
 
 /// Diagnostics snapshot reported by one controller's isolated `libass` instance.
 public struct SubtitleEngineDiagnostics: Sendable, Hashable {
+    /// Glyphs no loaded font could draw.
     public let missingGlyphs: Int
+    /// Font families `libass` selected for the current scripts.
     public let selectedFonts: [String]
+    /// Families used as fallbacks for missing glyphs.
     public let fallbackFamilies: [String]
+    /// Number of live ASS scripts parsed since the engine started.
     public let liveParseCount: Int
+    /// The live ASS slot currently shown.
     public let activeSlot: LiveASSSlot
+    /// The `YCbCr Matrix` header of the active script, when one is loaded.
     public let activeYCbCrMatrix: ASSYCbCrMatrixHeader?
+    /// Fonts loaded from the open container's attachments.
     public let embeddedFontCount: Int
+    /// Fonts registered through the controller.
     public let registeredFontCount: Int
 }
 

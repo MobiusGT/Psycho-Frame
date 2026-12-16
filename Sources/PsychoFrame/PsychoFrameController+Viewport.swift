@@ -64,6 +64,13 @@ extension PsychoFrameController {
     /// Awaits synchronization of active `colorOverride` and `viewportDisplayPolicy` overrides to `VideoOutput`.
     @discardableResult
     public func syncDisplayOverrides(reapplyPausedFrame: Bool = true) async -> Bool {
+        await syncDisplayOverrides(reapplyPausedFrame: reapplyPausedFrame, refreshingPausedFrame: false)
+    }
+
+    /// `refreshingPausedFrame` re-presents the paused frame even when the overrides did not change
+    /// (an HDR output toggle changes only the layer, not the pixel buffer attachments).
+    @discardableResult
+    func syncDisplayOverrides(reapplyPausedFrame: Bool, refreshingPausedFrame: Bool) async -> Bool {
         guard let engine, opening == nil else { return false }
         let startSeekRevision = seekRevision
         let overrides = buildDisplayOverrides()
@@ -71,7 +78,7 @@ extension PsychoFrameController {
         lastSyncedDisplayOverrides = overrides
         await engine.setDisplayOverrides(overrides)
         guard self.engine === engine, !Task.isCancelled else { return false }
-        guard changed, reapplyPausedFrame,
+        guard changed || refreshingPausedFrame, reapplyPausedFrame,
               self.seekRevision == startSeekRevision,
               self.pendingSeekTargetSeconds == nil,
               playbackState == .paused || playbackState == .ready,
@@ -98,14 +105,15 @@ extension PsychoFrameController {
         // The viewport already fits the clean aperture and SAR exactly once.
         layer.videoGravity = viewportHost == nil ? .resizeAspect : .resize
         viewportHost?.applyFilter(filter)
+        hdrOutputLayerPolicy.apply(to: layer)
     }
 
-    func scheduleDisplayOverridesSync(reapplyPausedFrame: Bool) {
+    func scheduleDisplayOverridesSync(reapplyPausedFrame: Bool, refreshingPausedFrame: Bool = false) {
         guard engine != nil, opening == nil else { return }
         displayOverrideSyncTask?.cancel()
         displayOverrideSyncTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            await self.syncDisplayOverrides(reapplyPausedFrame: reapplyPausedFrame)
+            await self.syncDisplayOverrides(reapplyPausedFrame: reapplyPausedFrame, refreshingPausedFrame: refreshingPausedFrame)
         }
     }
 

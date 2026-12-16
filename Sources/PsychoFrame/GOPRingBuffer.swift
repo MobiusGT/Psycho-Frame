@@ -10,9 +10,13 @@ import Synchronization
 
 /// Snapshot of current GOP ring buffer occupancy and limits.
 public struct GOPRingBufferStats: Sendable, Hashable {
+    /// Decoded frames currently held.
     public let frameCount: Int
+    /// Pixel buffer bytes currently held.
     public let byteCount: Int
+    /// Frame limit from ``PsychoFrameConfiguration/gopRingBufferMaxFrames``.
     public let maxFrames: Int
+    /// Byte limit from ``PsychoFrameConfiguration/gopRingBufferMaxBytes``.
     public let maxBytes: Int
 }
 

@@ -26,10 +26,11 @@ final class LiveSubtitleFrameCompositor: SubtitleFrameCompositor {
 
 extension PsychoFrameController {
     /// Active SDR-over-HDR reference-white compositing policy for this controller's subtitle layer.
+    /// `isVideoHDR` is `false` while ``hdrOutputEnabled`` tone-maps HDR video into SDR.
     public var subtitleDynamicRangePolicy: SubtitleDynamicRangePolicy {
         SubtitleDynamicRangePolicy(
             referenceWhiteNits: configuration.subtitleReferenceWhiteNits,
-            isVideoHDR: effectiveVideoIsHDR
+            isVideoHDR: displayedVideoIsHDR
         )
     }
 
@@ -345,7 +346,7 @@ extension PsychoFrameController {
         let output = await subEngine.renderFrame(
             atMs: timestampMs,
             geometry: renderGeometry,
-            isVideoHDR: effectiveVideoIsHDR,
+            isVideoHDR: displayedVideoIsHDR,
             includeBoundingRects: includeRects,
             allowCache: true
         )

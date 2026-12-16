@@ -119,6 +119,39 @@ Use fast previews during a drag and commit an exact seek on release. Keyframe ju
 | `.backgroundKeyframeThumbnailStrip` | Controller thumbnail stream | No thumbnail job |
 | `.headlessLumaFrameChecksum` | Declares checksum intent only | No automatic hashing either way. Call `frame.lumaChecksum()` explicitly |
 
+## HDR output
+
+HDR10 (PQ) and HLG video uses the display's EDR headroom by default. `hdrOutputEnabled` is a
+session setting like `viewportDisplayPolicy`, not a capability: it costs nothing either way because
+it only changes the display layer. Seed it from the configuration and bind it to a control:
+
+```swift
+let controller = PsychoFrameController(configuration: PsychoFrameConfiguration(hdrOutputEnabled: true))
+
+@Bindable var player = controller
+Toggle("HDR", isOn: $player.hdrOutputEnabled)
+
+switch controller.hdrOutputMode {
+case .standardDynamicRange: break   // SDR video, or nothing open: the toggle has no effect
+case .extendedDynamicRange: break   // HDR video with native EDR headroom
+case .toneMappedToSDR: break        // HDR video tone-mapped into SDR
+}
+```
+
+- On sets `preferredDynamicRange = .high` on the display layer. Off sets `.standard` with
+  `toneMapMode = .ifSupported`, so Core Animation tone-maps PQ and HLG into SDR instead of clipping.
+- Changes apply at once while playing or paused; a paused frame is presented again in place with no
+  seek. The value persists across `open` and `close`.
+- Decoding is untouched, so VideoToolbox, `.forceSoftwareRaw` and their PQ or HLG pixel buffer
+  attachments behave the same under either setting. `colorOverride` decides whether a stream counts
+  as HDR, so a PQ override on an SDR stream drives `hdrOutputMode` too.
+- Subtitles stay at SDR reference white in both modes. With HDR on, `subtitleReferenceWhiteNits`
+  below 203 dims them against BT.2408 reference white; with HDR off they render as plain SDR.
+- Hosts that call `attach(displayLayer:)` without `PsychoFrameViewport` get the same policy on their
+  layer. To mirror it on another layer, call `HDROutputLayerPolicy(hdrOutputEnabled:).apply(to:)`.
+- Off-clock captures, the frame tap, thumbnails and exports keep their own color handling and ignore
+  the setting.
+
 ## Multi Lock-on System | Subtitle authoring and fansub QC
 
 Run the recipe fragments in throwing async main-actor code. Supply the movie and font URLs and the contents of two `.ass` files as strings. Register fonts once, replace only the edited slot, then switch without reparsing.
@@ -327,3 +360,5 @@ Cancel the owning task and handle `CancellationError`. Reader jobs interrupt blo
 - Pass a user-installed `libdvdcss` URL via `dvdCSSLibraryPath` on the configuration and DVD tools. `nil` checks standard paths. The library is never bundled or downloaded.
 - Check `PsychoFrame.buildFlavor` before offering DVD tools. `.gpl` supports them and `.lgpl` omits them. For playback also check `config.isEnabled(.videoTSCatalog)`.
 - Blu-ray tools work in both flavors. Offer them for decrypted folders only, and gate playback on `config.isEnabled(.bdmvCatalog)`.
+- Store the HDR preference in the host and seed it with `PsychoFrameConfiguration(hdrOutputEnabled:)`. Show the toggle state from `hdrOutputMode`, which reports `.standardDynamicRange` for SDR media.
+- The full API reference is the DocC catalog in `Sources/PsychoFrame/PsychoFrame.docc` (Xcode: Product > Build Documentation).

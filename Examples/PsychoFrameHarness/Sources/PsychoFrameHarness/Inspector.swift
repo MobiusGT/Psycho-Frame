@@ -81,6 +81,15 @@ private struct PicturePane: View {
                     Footnote("Raw software decode keeps both fields and native YCbCr samples, so deinterlacing is off.")
                 }
             }
+            Section("Display") {
+                PillRow(label: "HDR", selection: $player.hdrOutputEnabled, options: [
+                    PillOption(true, "On", .hdrOn),
+                    PillOption(false, "Off", .hdrOff),
+                ])
+                if session.loaded {
+                    Footnote(Self.hdrStatus(player.hdrOutputMode))
+                }
+            }
             Section("Geometry") {
                 PillRow(label: "Crop", selection: $player.viewportDisplayPolicy.cropMode, options: [
                     PillOption(CropMode.containerCrop, "Container Crop", .cropContainer),
@@ -128,6 +137,14 @@ private struct PicturePane: View {
             }
             ColorSection(player: player)
                 .disabled(!session.loaded)
+        }
+    }
+
+    private static func hdrStatus(_ mode: HDROutputMode) -> String {
+        switch mode {
+        case .standardDynamicRange: "SDR video. The HDR setting has no effect on it."
+        case .extendedDynamicRange: "HDR video shown with EDR headroom on HDR displays."
+        case .toneMappedToSDR: "HDR video tone-mapped to SDR."
         }
     }
 }

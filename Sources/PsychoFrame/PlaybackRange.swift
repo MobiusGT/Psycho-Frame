@@ -2,13 +2,18 @@ import AVFoundation
 import ReelCore
 import ReelEngine
 
+/// Errors from timeline, capture and audio tools.
 public enum TimelineError: Error, Equatable, Sendable {
+    /// The call needs a capability that is not enabled in ``PsychoFrameConfiguration``.
     case disabled(PsychoFrameCapability)
+    /// An argument is out of range or not finite.
     case invalidArgument
+    /// The requested track does not exist or has the wrong type.
     case invalidTrack
 }
 
 extension RationalTime {
+    /// Exact time from milliseconds, in nanosecond ticks. Non-representable input gives an invalid time.
     public init(milliseconds: Double) {
         if let ticks = Int64(exactly: (milliseconds * 1_000_000).rounded()) {
             self.init(rawPTS: ticks, timebase: Rational(1, 1_000_000_000))
@@ -26,14 +31,18 @@ extension Duration {
 
 /// Half-open interval on the normalized video timeline.
 public struct PlaybackRange: Sendable, Hashable {
+    /// Inclusive start.
     public let start: RationalTime
+    /// Exclusive end.
     public let end: RationalTime
 
+    /// Creates a range from exact times.
     public init(start: RationalTime, end: RationalTime) {
         self.start = start
         self.end = end
     }
 
+    /// Creates a range from milliseconds on the normalized timeline.
     public init(startMs: Double, endMs: Double) {
         self.init(start: .init(milliseconds: startMs), end: .init(milliseconds: endMs))
     }
@@ -68,6 +77,9 @@ extension PsychoFrameController {
         guard configuration.isEnabled(capability) else { throw TimelineError.disabled(capability) }
     }
 
+    /// Plays `range` once, or repeatedly with `loop`, starting `preRoll` early for context
+    /// (requires ``PsychoFrameCapability/boundedRangePlayback``). `onComplete` runs when a non-looping pass ends.
+    /// Pausing, seeking or opening media ends the range.
     public func playRange(
         _ range: PlaybackRange, preRoll: Duration = .zero, loop: Bool = false,
         onComplete: (@MainActor @Sendable () -> Void)? = nil

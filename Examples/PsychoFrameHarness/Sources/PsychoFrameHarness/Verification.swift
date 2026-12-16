@@ -3,6 +3,7 @@ import CoreVideo
 import Foundation
 import Metal
 import PsychoFrame
+import QuartzCore
 import SwiftUI
 
 struct Check: Encodable {
@@ -324,6 +325,28 @@ final class Verification {
         let frame = try require(await player.currentFrameSnapshot(), "Missing frame")
         try verify(frame.effectiveColorMetadata.range == .full && frame.effectiveColorMetadata.yCbCrMatrix == "bt709")
         player.colorOverride = nil
+        try await hdrOutput(player)
+    }
+
+    /// SDR media ignores the toggle; a PQ override makes it HDR, so the toggle then picks EDR or tone mapping.
+    private func hdrOutput(_ player: PsychoFrameController) async throws {
+        stage = "HDR output toggle"
+        let shown = try require(await player.currentFrameSnapshot(), "Missing frame")
+        player.hdrOutputEnabled = false
+        let sdrUnchanged = player.hdrOutputMode == .standardDynamicRange && !player.subtitleDynamicRangePolicy.isVideoHDR
+        player.colorOverride = .init(transfer: .pq)
+        let toneMapped = player.hdrOutputMode == .toneMappedToSDR && !player.subtitleDynamicRangePolicy.isVideoHDR
+        player.hdrOutputEnabled = true
+        let extended = player.hdrOutputMode == .extendedDynamicRange && player.subtitleDynamicRangePolicy.isVideoHDR
+        player.colorOverride = nil
+        let layer = CALayer()
+        HDROutputLayerPolicy(hdrOutputEnabled: false).apply(to: layer)
+        let off = layer.preferredDynamicRange == .standard && layer.toneMapMode == .ifSupported
+        HDROutputLayerPolicy(hdrOutputEnabled: true).apply(to: layer)
+        let on = layer.preferredDynamicRange == .high && layer.toneMapMode == .automatic
+        let kept = await player.currentFrameSnapshot()
+        try verify(sdrUnchanged && toneMapped && extended && off && on && kept?.pts == shown.pts,
+                   "SDR unchanged; PQ override: off tone-maps, on uses EDR")
     }
 
     private func subtitles(_ player: PsychoFrameController) async throws {

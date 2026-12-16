@@ -3,13 +3,19 @@ import CReelDeps
 import ReelCore
 import ReelEngine
 
+/// A short slice of decoded audio centered on a stepped frame (requires ``PsychoFrameCapability/frameStepAudioBurst``).
 public struct FrameStepAudioBurst: Sendable {
     /// Exact landed frame, before the half-duration centering adjustment.
     public let pts: RationalTime
+    /// Interleaved 32-bit float samples.
     public let samples: [Float]
+    /// Sample rate in hertz.
     public let sampleRate: Int
+    /// Number of interleaved channels.
     public let channelCount: Int
+    /// Number of sample frames (samples per channel).
     public var frameCount: Int { samples.count / channelCount }
+    /// Length of the burst.
     public var duration: Duration { .seconds(Double(frameCount) / Double(sampleRate)) }
     let buffer: DecodedAudioBuffer?
 }

@@ -11,10 +11,15 @@ package protocol SubtitleFrameCompositor: Sendable {
 }
 
 extension PsychoFrameController {
+    /// Decodes the frame at `milliseconds` on the normalized timeline into an 8-bit image without
+    /// moving the clock (requires ``PsychoFrameCapability/offClockFrameCapture``). HDR frames are
+    /// tone-mapped to sRGB, SDR frames keep their tagged color space, and `includeSubtitles`
+    /// composites the visible subtitles at that time. ``PsychoFrameController/hdrOutputEnabled`` does not apply.
     public func captureFrame(atMs milliseconds: Double, includeSubtitles: Bool = false) async throws -> CGImage {
         try await captureFrame(at: .init(milliseconds: milliseconds), includeSubtitles: includeSubtitles)
     }
 
+    /// Decodes the frame at an exact ``RationalTime`` without moving the clock. See ``captureFrame(atMs:includeSubtitles:)``.
     public func captureFrame(at time: RationalTime, includeSubtitles: Bool = false) async throws -> CGImage {
         try requireCapability(.offClockFrameCapture)
         guard let mediaInfo else { throw EngineError.notOpen }
@@ -43,6 +48,8 @@ extension PsychoFrameController {
 }
 
 extension PsychoFrameTools {
+    /// Decodes one frame of `source` into an 8-bit image with the given geometry and color override,
+    /// without a controller. HDR frames are tone-mapped to sRGB.
     public static func captureFrame(
         from source: MediaSource, at time: RationalTime,
         displayPolicy: ViewportDisplayPolicy = .default, colorOverride: ColorOverride? = nil

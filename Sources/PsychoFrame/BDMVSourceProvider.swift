@@ -23,8 +23,10 @@ public struct FolderBDMVSourceProvider: BDMVSourceProvider {
     public static let stubDuration: Int64 = 5 * 90_000
     private static let probeBytes = 64 * 1_024
 
+    /// Creates the folder provider.
     public init() {}
 
+    /// Lists the playable playlists of a disc root, `BDMV` folder or `.mpls` file, filtering stub playlists.
     public func catalog(at url: URL) throws -> BDMVCatalog {
         guard let location = BDMVFolderResolver.locate(url) else {
             throw PsychoFrameError.invalidBDMVFolder("\(url.lastPathComponent) has no BDMV/PLAYLIST folder.")
@@ -57,6 +59,7 @@ public struct FolderBDMVSourceProvider: BDMVSourceProvider {
         return BDMVCatalog(rootURL: location.rootURL, bdmvURL: location.bdmvURL, playlists: kept)
     }
 
+    /// Reads one playlist even when ``catalog(at:)`` would filter it out.
     public func playlist(at url: URL, playlistID: Int) throws -> BDMVPlaylistInfo {
         guard let location = BDMVFolderResolver.locate(url) else {
             throw PsychoFrameError.invalidBDMVFolder("\(url.lastPathComponent) has no BDMV/PLAYLIST folder.")
@@ -66,6 +69,7 @@ public struct FolderBDMVSourceProvider: BDMVSourceProvider {
         return try Self.readPlaylist(fileURL, playlistID: playlistID, layout: layout)
     }
 
+    /// Throws ``PsychoFrameError/encryptedBDMV(_:)`` when the clip's transport packets are AACS or BD+ scrambled.
     public func verifyDecrypted(_ clipURL: URL) throws {
         let handle: FileHandle
         do {

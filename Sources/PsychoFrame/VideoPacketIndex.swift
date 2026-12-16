@@ -16,13 +16,20 @@ public enum KeyframeSearchDirection: Sendable, Hashable, CaseIterable {
 
 /// One demuxed video packet entry in presentation order (zero decode).
 public struct VideoPacketEntry: Sendable, Hashable {
+    /// 0-based frame number in presentation order.
     public let frameIndex: Int
+    /// Presentation timestamp in stream ticks.
     public let pts: Int64
+    /// Decode timestamp in stream ticks.
     public let dts: Int64
+    /// Packet duration in stream ticks.
     public let duration: Int64
+    /// True for a keyframe (random access point).
     public let isKeyframe: Bool
+    /// Raw FFmpeg packet flags (`AV_PKT_FLAG_*`).
     public let flags: Int32
 
+    /// Creates an entry.
     public init(frameIndex: Int, pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool, flags: Int32) {
         self.frameIndex = frameIndex
         self.pts = pts
@@ -35,12 +42,18 @@ public struct VideoPacketEntry: Sendable, Hashable {
 
 /// Presentation-ordered video packet and keyframe index built without decoding.
 public struct VideoPacketIndex: Sendable, Hashable {
+    /// Every video packet in presentation order.
     public let entries: [VideoPacketEntry]
+    /// Stream time base.
     public let timebase: Rational
+    /// First presentation timestamp of the stream, the zero of the normalized timeline.
     public let startTimePTS: Int64
+    /// Frame indices of the keyframes, ascending.
     public let keyframeIndices: [Int]
+    /// True when packet durations vary (VFR).
     public let isVariableFrameRate: Bool
 
+    /// Creates an index from presentation-ordered entries.
     public init(
         entries: [VideoPacketEntry],
         timebase: Rational,
@@ -55,7 +68,9 @@ public struct VideoPacketIndex: Sendable, Hashable {
         self.isVariableFrameRate = isVariableFrameRate
     }
 
+    /// Number of frames.
     public var count: Int { entries.count }
+    /// True when the index has no frames.
     public var isEmpty: Bool { entries.isEmpty }
 
     /// Exact O(1) lookup by presentation-order frame index.
@@ -151,6 +166,7 @@ public struct VideoPacketIndex: Sendable, Hashable {
     }
 }
 
+/// Builds a ``VideoPacketIndex`` by demuxing packets without decoding.
 public enum VideoPacketIndexer {
     private struct RawEntry {
         let decodeOrder: Int

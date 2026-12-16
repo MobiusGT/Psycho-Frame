@@ -118,6 +118,7 @@ private final class IdleTimer {
 private struct Picture: View {
     let session: Session
     @State private var content = CGRect.zero
+    @State private var panStart: CGPoint?
     @Environment(\.displayScale) private var scale
 
     var body: some View {
@@ -138,6 +139,35 @@ private struct Picture: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
+        .contentShape(Rectangle())
+        // Only the picture: the transport, top bar and inspector sit outside this view, and the
+        // empty stage buttons are not shown while the gesture is enabled.
+        .gesture(stageGesture, isEnabled: !session.mock && session.loaded && session.hasVideo)
+    }
+
+    /// Double-click toggles full screen like Control-Command-F. A single click ends text editing so
+    /// player shortcuts work again, and a drag pans the picture above 100% zoom. The three run
+    /// simultaneously, so none waits on another.
+    private var stageGesture: some Gesture {
+        TapGesture(count: 2)
+            .onEnded { HarnessDelegate.toggleFullScreen() }
+            .simultaneously(with: TapGesture().onEnded { NSApp.keyWindow?.makeFirstResponder(nil) })
+            .simultaneously(with: DragGesture(minimumDistance: 4)
+                .onChanged { value in pan(by: value.translation) }
+                .onEnded { _ in panStart = nil })
+    }
+
+    private func pan(by translation: CGSize) {
+        let player = session.player
+        guard player.viewportTransform.zoom > 1 else { return }
+        let start = panStart ?? player.viewportTransform.pan
+        panStart = start
+        // Same limits as the inspector's pan sliders.
+        let limit = CGSize(width: max(1, player.videoContentRect.width / 2), height: max(1, player.videoContentRect.height / 2))
+        var transform = player.viewportTransform
+        transform.pan = CGPoint(x: min(limit.width, max(-limit.width, start.x + translation.width)),
+                                y: min(limit.height, max(-limit.height, start.y + translation.height)))
+        player.viewportTransform = transform
     }
 }
 

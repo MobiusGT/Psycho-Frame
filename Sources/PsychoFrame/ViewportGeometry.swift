@@ -24,16 +24,22 @@ public enum AspectMode: String, Sendable, Hashable, CaseIterable {
 
 /// Texture sampling filter applied to `AVSampleBufferDisplayLayer`.
 public enum ScalingFilter: String, Sendable, Hashable, CaseIterable {
+    /// Bilinear filtering for normal viewing.
     case linear
+    /// Nearest-neighbor sampling for pixel inspection at high zoom.
     case nearest
 }
 
 /// Runtime-toggleable display geometry and filtering policy.
 public struct ViewportDisplayPolicy: Sendable, Hashable {
+    /// Which crop to apply before fitting.
     public var cropMode: CropMode
+    /// Display aspect or 1:1 storage pixels.
     public var aspectMode: AspectMode
+    /// Texture filter for scaling.
     public var scalingFilter: ScalingFilter
 
+    /// Creates a policy. Defaults to container crop, display aspect and linear scaling.
     public init(
         cropMode: CropMode = .mkvPixelCrop,
         aspectMode: AspectMode = .displayDAR,
@@ -44,27 +50,34 @@ public struct ViewportDisplayPolicy: Sendable, Hashable {
         self.scalingFilter = scalingFilter
     }
 
+    /// Container crop, display aspect and linear scaling.
     public static let `default` = ViewportDisplayPolicy()
 }
 
 /// Unified zoom and pan state for a video viewport, clamped cleanly against content overflow.
 public struct ViewportTransform: Sendable, Hashable {
+    /// Smallest zoom factor (fit).
     public static let minZoom: Double = 1.0
+    /// Largest zoom factor.
     public static let maxZoom: Double = 32.0
 
+    /// Zoom factor on top of the fitted picture, clamped to ``minZoom`` through ``maxZoom``.
     public var zoom: Double {
         didSet { zoom = Self.clampZoom(zoom) }
     }
 
+    /// Offset of the zoomed picture from center, in container points. Non-finite values become 0.
     public var pan: CGPoint {
         didSet { pan = Self.sanitizePan(pan) }
     }
 
+    /// Creates a transform with clamped zoom.
     public init(zoom: Double = 1.0, pan: CGPoint = .zero) {
         self.zoom = Self.clampZoom(zoom)
         self.pan = Self.sanitizePan(pan)
     }
 
+    /// No zoom and no pan.
     public static let identity = ViewportTransform()
 
     /// Clamps `pan` so zoomed content cannot drift outside the container edges.
@@ -95,11 +108,16 @@ public struct ViewportTransform: Sendable, Hashable {
 
 /// Immutable source-video grid parameters used by `ViewportGeometry`.
 public struct VideoGeometry: Sendable, Hashable {
+    /// Coded frame size in pixels.
     public let codedSize: VideoSize
+    /// Container crop insets.
     public let pixelCrop: PixelCrop
+    /// Sample (pixel) aspect ratio.
     public let sampleAspectRatio: Rational
+    /// Display rotation in degrees: 0, 90, 180 or 270.
     public let rotation: Int
 
+    /// Creates video geometry. Rotations other than 0, 90, 180 and 270 become 0, and an invalid aspect becomes 1:1.
     public init(
         codedSize: VideoSize,
         pixelCrop: PixelCrop = .zero,
@@ -116,10 +134,14 @@ public struct VideoGeometry: Sendable, Hashable {
 
 /// Pure, side-effect-free viewport layout and bidirectional coordinate mapping math.
 public struct ViewportGeometry: Sendable, Hashable {
+    /// The source video grid.
     public let video: VideoGeometry
+    /// Crop, aspect and scaling policy.
     public let policy: ViewportDisplayPolicy
+    /// Zoom and pan.
     public let transform: ViewportTransform
 
+    /// Creates viewport geometry.
     public init(
         video: VideoGeometry,
         policy: ViewportDisplayPolicy = .default,

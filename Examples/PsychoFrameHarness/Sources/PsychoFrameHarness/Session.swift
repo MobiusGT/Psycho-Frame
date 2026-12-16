@@ -496,6 +496,7 @@ final class Session {
         let next = PsychoFrameController(configuration: config)
         next.viewportDisplayPolicy = previous.viewportDisplayPolicy
         next.viewportTransform = previous.viewportTransform
+        next.hdrOutputEnabled = previous.hdrOutputEnabled
         next.volume = previous.volume
         next.isMuted = previous.isMuted
         do {

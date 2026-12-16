@@ -2,15 +2,19 @@ import AVFoundation
 import ReelCore
 import ReelEngine
 
+/// Absolute container stream index.
 public typealias StreamID = Int
 
+/// A separate audio file played in sync with the video (requires ``PsychoFrameCapability/externalAudioSync``).
 public struct ExternalAudioSource: Sendable, Hashable {
+    /// Local file URL of the audio source.
     public let url: URL
     /// Absolute container stream index. Nil selects the default audio stream.
     public let trackIndex: Int?
     /// Positive offsets delay the first audio sample relative to normalized video zero.
     public let offsetPTS: RationalTime
 
+    /// Creates an external source. A positive `offsetPTS` delays the audio against the video.
     public init(url: URL, trackIndex: Int? = nil, offsetPTS: RationalTime = .init(rawPTS: 0, timebase: Rational(1, 1))) {
         self.url = url
         self.trackIndex = trackIndex
@@ -46,6 +50,7 @@ extension PsychoFrameController {
         refreshPeaks()
     }
 
+    /// Plays `source` in place of the embedded audio, or restores the embedded track when `source` is `nil`.
     public func attachExternalAudio(_ source: ExternalAudioSource?) async throws {
         try requireCapability(.externalAudioSync)
         guard let engine, opening == nil else { throw EngineError.notOpen }
@@ -91,6 +96,7 @@ extension PsychoFrameController {
         }
     }
 
+    /// Receives a ``FrameStepAudioBurst`` after each frame step. Ignored unless ``PsychoFrameCapability/frameStepAudioBurst`` is enabled.
     public func setFrameStepAudioBurstHandler(_ handler: (@MainActor @Sendable (FrameStepAudioBurst) -> Void)?) {
         guard configuration.isEnabled(.frameStepAudioBurst) else { return }
         burstHandler = handler

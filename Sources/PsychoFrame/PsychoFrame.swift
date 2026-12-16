@@ -11,26 +11,45 @@ public enum PsychoFrameBuildFlavor: String, Sendable, Hashable, CaseIterable {
 
 /// Opt-in bespoke capabilities exposed by Psycho Frame. All default to disabled (zero runtime cost).
 public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
+    /// Demux-only packet and keyframe index built in the background after the first frame lands.
+    /// Enables ``PsychoFrameController/packetIndex``, frame-exact lookup, and CFR or VFR detection.
     case packetIndex
+    /// Memory-capped ring of decoded frames around the playhead for cached stepping and neighborhoods.
     case gopRingBuffer
+    /// Zero-copy native YCbCr snapshots (``TappedVideoFrame``) through the same ring as `.gopRingBuffer`.
     case zeroCopyYCbCrFrameTap
+    /// Field-preserving libavcodec decode with native YCbCr samples (same as ``DecoderPolicy/forceSoftwareRaw``).
     case rawInterlacedSoftwareDecode
+    /// Two in-memory live ASS slots and custom font registration on a per-player `libass` instance.
     case inMemoryLibassHotReload
+    /// Collects rendered subtitle bounds into ``PsychoFrameController/renderedSubtitleRects``.
     case subtitleBoundingRects
+    /// A-B range playback with looping and pre-roll through ``PsychoFrameController/playRange(_:preRoll:loop:onComplete:)``.
     case boundedRangePlayback
+    /// Short audio preview around each frame step, delivered as a ``FrameStepAudioBurst``.
     case frameStepAudioBurst
+    /// Live source replacement that keeps the playhead, through ``PsychoFrameController/swapSource(to:preservingTime:)``.
     case sourceSwap
+    /// Leader-driven clock sync for follower controllers, through ``PsychoFrameController/attachFollower(_:)``.
     case clockSync
+    /// Still capture at any time without moving the clock, through ``PsychoFrameController/captureFrame(atMs:includeSubtitles:)``.
     case offClockFrameCapture
+    /// Offset external soundtrack through ``PsychoFrameController/attachExternalAudio(_:)``.
     case externalAudioSync
+    /// `VIDEO_TS` DVD title playback on the controller. Requires the GPL build flavor.
     case videoTSCatalog
     /// Blu-ray `BDMV` folder catalog, PlayItem playlist playback, and lossless playlist export
     /// from decrypted folders. Pure Swift parsing over the `mpegts` demuxer: both build flavors.
     case bdmvCatalog
+    /// Live decode pipeline statistics in ``PsychoFrameController/activePipelineInfo`` and ``PsychoFrameController/diagnostics``.
     case pipelineTelemetry
+    /// Detailed per-frame ``FrameMetadata`` and the ``PsychoFrameController/setFrameMetadataHandler(_:)`` callback.
     case frameTelemetry
+    /// Background waveform peaks for the active audio track in ``PsychoFrameController/audioPeaks``.
     case exactPTSAudioPeaks
+    /// Keyframe thumbnail strip from ``PsychoFrameController/generateThumbnailStrip(count:maxDimension:)``.
     case backgroundKeyframeThumbnailStrip
+    /// Declares luma checksum intent only. Hashing runs when you call ``TappedVideoFrame/lumaChecksum()``.
     case headlessLumaFrameChecksum
 
     /// Shorthand alias for `.zeroCopyYCbCrFrameTap`.
@@ -39,6 +58,7 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     /// Request a complete rational packet index after the first frame lands.
     public static let exactPacketIndex: PsychoFrameCapability = .packetIndex
 
+    /// Shorthand alias for `.exactPTSAudioPeaks`.
     public static let audioPeakTap: PsychoFrameCapability = .exactPTSAudioPeaks
 
     /// Shorthand alias for `.inMemoryLibassHotReload`.
@@ -56,18 +76,29 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     }
 }
 
+/// How the player decodes video.
 public enum DecoderPolicy: Sendable, Hashable {
+    /// VideoToolbox hardware decode when available, with automatic software fallback.
     case automatic
     /// Decode with libavcodec, preserving fields and native YCbCr samples.
     case forceSoftwareRaw
 }
 
+/// Time-pitch algorithm used for audio at rates other than 1.0.
 public enum AudioTimePitchPolicy: String, Sendable, Hashable, CaseIterable {
-    case timeDomain, spectral, varispeed
+    /// `AVAudioTimePitchAlgorithm.timeDomain`: pitch-preserved, low latency, suited to speech (default).
+    case timeDomain
+    /// `AVAudioTimePitchAlgorithm.spectral`: pitch-preserved, higher quality for music.
+    case spectral
+    /// `AVAudioTimePitchAlgorithm.varispeed`: pitch follows the rate, like tape.
+    case varispeed
 }
 
+/// Audio behavior at playback rates below 1.0.
 public enum SlowMotionAudioPolicy: Sendable, Hashable {
+    /// Keeps audio at every rate, pitch-corrected by ``AudioTimePitchPolicy``.
     case pitchCorrected
+    /// Mutes audio while the rate is below the associated threshold.
     case muteBelow(Double)
 
     func mutes(at rate: Double) -> Bool {
@@ -86,24 +117,36 @@ public enum DeinterlaceMode: String, Sendable, Hashable, CaseIterable {
 
 /// Initial selection only. Hosts can always select or hide a track after loading.
 public enum EmbeddedSubtitlePolicy: Sendable, Hashable {
+    /// Starts with no embedded subtitle track selected (default).
     case off
+    /// Selects the track the container flags as default, if any.
     case respectDefaultFlags
+    /// Selects only a track flagged as forced, if any.
     case forcedOnly
 }
 
 /// Settings copied into one embedded player. Either raw opt-in enables the same pipeline.
 public struct PsychoFrameConfiguration: Sendable, Hashable {
+    /// Default ``gopRingBufferMaxFrames`` (24 frames).
     public static let defaultGOPRingBufferMaxFrames = 24
+    /// Default ``gopRingBufferMaxBytes`` (512 MiB).
     public static let defaultGOPRingBufferMaxBytes = 512 * 1024 * 1024
     /// Default BT.2408 SDR reference white luminance in nits for subtitles over HDR10/HLG video.
     public static let defaultSubtitleReferenceWhiteNits: Double = 203.0
 
+    /// Requested opt-in capabilities. Check effective support with ``isEnabled(_:)``.
     public let enabledCapabilities: Set<PsychoFrameCapability>
+    /// Video decode policy. Raw capability requests force ``DecoderPolicy/forceSoftwareRaw``.
     public let decoderPolicy: DecoderPolicy
+    /// When `false`, the player decodes audio headlessly and never makes a sound.
     public let audioOutputEnabled: Bool
+    /// Time-pitch algorithm for non-1.0 playback rates.
     public let audioTimePitchPolicy: AudioTimePitchPolicy
+    /// Length of each ``FrameStepAudioBurst`` (default 60 ms).
     public let frameStepAudioBurstDuration: Duration
+    /// Number of buckets in ``AudioWaveformPeaks`` (at least 1, default 1,024).
     public let audioPeakBucketCount: Int
+    /// Audio behavior below 1.0x.
     public let slowMotionAudioPolicy: SlowMotionAudioPolicy
     /// Default false: embedded players never register Now Playing metadata or hijack hardware media keys.
     public let integratesWithSystemMediaControls: Bool
@@ -117,6 +160,10 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
     public let viewportDisplayPolicy: ViewportDisplayPolicy
     /// Initial deinterlace mode (defaults to `.off`; `.forceSoftwareRaw` always enforces `.off`).
     public let deinterlaceMode: DeinterlaceMode
+    /// Initial ``PsychoFrameController/hdrOutputEnabled`` value. Defaults to `true` (native EDR output
+    /// for HDR10 and HLG); `false` starts the player tone-mapping HDR video into SDR.
+    public let hdrOutputEnabled: Bool
+    /// Initial embedded subtitle selection after open (default ``EmbeddedSubtitlePolicy/off``).
     public var embeddedSubtitlePolicy: EmbeddedSubtitlePolicy = .off
     /// Target SDR reference white luminance (in nits, default 203 nits / 1.0 EDR headroom) for
     /// subtitle overlays rendered over HDR10 (PQ) and HLG video.
@@ -125,6 +172,8 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
     /// Psycho Frame never bundles or downloads `libdvdcss`; when `nil`, standard macOS paths are checked.
     public let dvdCSSLibraryPath: URL?
 
+    /// Creates a configuration. Out-of-range values are clamped, and a raw decode request through
+    /// either `decoderPolicy` or `.rawInterlacedSoftwareDecode` enables both and forces deinterlacing off.
     public init(
         enabledCapabilities: Set<PsychoFrameCapability> = [],
         decoderPolicy: DecoderPolicy = .automatic,
@@ -139,6 +188,7 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         gopRingBufferMaxBytes: Int = PsychoFrameConfiguration.defaultGOPRingBufferMaxBytes,
         viewportDisplayPolicy: ViewportDisplayPolicy = .default,
         deinterlaceMode: DeinterlaceMode = .off,
+        hdrOutputEnabled: Bool = true,
         embeddedSubtitlePolicy: EmbeddedSubtitlePolicy = .off,
         subtitleReferenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits,
         dvdCSSLibraryPath: URL? = nil
@@ -158,6 +208,7 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         self.gopRingBufferMaxBytes = max(0, gopRingBufferMaxBytes)
         self.viewportDisplayPolicy = viewportDisplayPolicy
         self.deinterlaceMode = raw ? .off : deinterlaceMode
+        self.hdrOutputEnabled = hdrOutputEnabled
         self.embeddedSubtitlePolicy = embeddedSubtitlePolicy
         let fallbackNits = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits
         self.subtitleReferenceWhiteNits = subtitleReferenceWhiteNits.isFinite

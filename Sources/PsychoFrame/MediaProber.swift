@@ -3,6 +3,9 @@ import Foundation
 import ReelCore
 import ReelEngine
 
+/// Stateless tools that work on a ``MediaSource`` without a controller: probing, packet indexing,
+/// captures, thumbnails, waveform peaks, DVD and Blu-ray catalogs, and lossless exports.
+/// Each call opens its own reader and supports task cancellation.
 public enum PsychoFrameTools {
     /// Each job owns its demuxer, including its blocking I/O interrupt callback.
     @concurrent
@@ -32,11 +35,13 @@ public enum PsychoFrameTools {
         }
     }
 
+    /// Reads container and stream headers of `source` without decoding the whole file.
     public static func probe(_ source: MediaSource) async throws -> MediaProbeResult {
         try await MediaProber.probe(source)
     }
 }
 
+/// Header probing used by ``PsychoFrameTools/probe(_:)``.
 public enum MediaProber {
     /// Each probe owns a format context and interrupt for the duration of this call.
     @concurrent

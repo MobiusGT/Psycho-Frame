@@ -9,6 +9,8 @@ final class FollowerLink {
 }
 
 extension PsychoFrameController {
+    /// Replaces the open media with `source` and, with `preservingTime`, lands on the same frame index
+    /// (or time) and keeps playing if it was (requires ``PsychoFrameCapability/sourceSwap``). Returns the probe of `source`.
     @discardableResult
     public func swapSource(to source: MediaSource, preservingTime: Bool = true) async throws -> MediaProbeResult {
         try requireCapability(.sourceSwap)
@@ -36,6 +38,7 @@ extension PsychoFrameController {
         Task { [weak self] in await self?.syncFollowers(force: true) }
     }
 
+    /// Stops driving `follower` from this controller's clock.
     public func detachFollower(_ follower: PsychoFrameController) {
         followers.removeAll { $0.controller == nil || $0.controller === follower }
         syncRevision &+= 1

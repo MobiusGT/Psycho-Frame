@@ -8,10 +8,15 @@ public final class PlaybackClock {
     private weak var engine: PlaybackEngine?
     private(set) var origin: CMTime = .zero
 
+    /// Synchronizer time in container ticks, before the stream origin is removed.
     public var rawTime: CMTime { engine?.synchronizer.currentTime() ?? .zero }
+    /// Time on the normalized timeline that starts at zero.
     public var currentTime: CMTime { CMTimeSubtract(rawTime, origin) }
+    /// ``currentTime`` as `MediaTime`, or `nil` while nothing is open.
     public var mediaTime: MediaTime? { engine == nil ? nil : MediaTime(currentTime) }
+    /// The synchronizer's current rate: 0 while paused.
     public var effectiveRate: Float { engine?.synchronizer.rate ?? 0 }
+    /// Seek generation of the renderer. It increases on every seek and range loop.
     public var generation: UInt64 { get async { await engine?.currentGeneration ?? 0 } }
 
     /// Convert a host-clock reading using the current synchronizer rate and anchor.

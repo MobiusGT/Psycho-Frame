@@ -20,6 +20,7 @@ public struct PsychoFrameViewport: View {
     var onBodyEvaluation: (() -> Void)?
     #endif
 
+    /// The viewport content.
     public var body: some View {
         #if DEBUG
         let _ = onBodyEvaluation?()
@@ -88,7 +89,6 @@ final class ViewportHostView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        display.preferredDynamicRange = .high
         display.preventsDisplaySleepDuringVideoPlayback = false
         // Cancel the container's geometry flip on the video layer so `display.contentsAreFlipped()`
         // stays false; otherwise macOS AVSampleBufferDisplayLayer inverts asymmetric vertical

@@ -3,14 +3,19 @@ import CoreMedia
 import ReelCore
 import ReelEngine
 
+/// One keyframe thumbnail from a timeline strip.
 public struct TimelineThumbnail: Sendable {
+    /// Slot index in the strip, from 0.
     public let index: Int
     /// Actual keyframe PTS. Neighboring slots can reference the same keyframe.
     public let time: RationalTime
+    /// Thumbnail image, scaled to fit the requested maximum dimension.
     public let image: CGImage
 }
 
 extension PsychoFrameController {
+    /// Streams `count` evenly spaced keyframe thumbnails of the open media in the background
+    /// (requires ``PsychoFrameCapability/backgroundKeyframeThumbnailStrip``). Cancel the iteration to stop.
     public func generateThumbnailStrip(count: Int, maxDimension: Int) throws -> AsyncThrowingStream<TimelineThumbnail, Error> {
         try requireCapability(.backgroundKeyframeThumbnailStrip)
         guard let mediaInfo else { throw EngineError.notOpen }
@@ -22,6 +27,7 @@ extension PsychoFrameController {
 }
 
 extension PsychoFrameTools {
+    /// Streams `count` evenly spaced keyframe thumbnails of `source` without a controller.
     public static func generateThumbnailStrip(
         from source: MediaSource, count: Int, maxDimension: Int
     ) -> AsyncThrowingStream<TimelineThumbnail, Error> {

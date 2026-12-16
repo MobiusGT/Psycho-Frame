@@ -4,10 +4,14 @@ import Foundation
 import ReelCore
 import ReelEngine
 
+/// A size in whole pixels.
 public struct VideoSize: Sendable, Hashable {
+    /// Width in pixels.
     public let width: Int
+    /// Height in pixels.
     public let height: Int
 
+    /// Creates a size.
     public init(width: Int, height: Int) {
         self.width = width
         self.height = height
@@ -16,13 +20,20 @@ public struct VideoSize: Sendable, Hashable {
 
 /// Canonical YCbCr color matrix classification for auditing `.ass` `YCbCr Matrix` header mismatches.
 public enum YCbCrMatrixKind: String, Sendable, Hashable, CaseIterable {
+    /// BT.601 (SD).
     case bt601 = "BT.601"
+    /// BT.709 (HD).
     case bt709 = "BT.709"
+    /// BT.2020 (UHD).
     case bt2020 = "BT.2020"
+    /// SMPTE 240M.
     case smpte240m = "SMPTE 240M"
+    /// FCC (NTSC 1953).
     case fcc = "FCC"
+    /// No matrix tag.
     case unspecified = "Unspecified"
 
+    /// Classifies an FFmpeg matrix name such as `"bt709"` or `"bt2020nc"`.
     public init(ffmpegMatrixName name: String?) {
         switch name?.lowercased() {
         case "bt709":
@@ -41,22 +52,38 @@ public enum YCbCrMatrixKind: String, Sendable, Hashable, CaseIterable {
     }
 }
 
+/// Colorimetry of a stream or frame, with HDR static metadata and Dolby Vision configuration.
 public struct ColorMetadata: Sendable, Hashable {
+    /// Quantization range of the YCbCr samples.
     public enum Range: String, Sendable, Hashable {
-        case full, limited, unspecified
+        /// Full range (0 to 255 in 8-bit).
+        case full
+        /// Limited (video) range (16 to 235 in 8-bit).
+        case limited
+        /// No range flag.
+        case unspecified
     }
 
     /// Names follow FFmpeg's color and chroma location descriptors.
     public let primaries: String?
+    /// Transfer characteristic name, such as `"bt709"`, `"smpte2084"` or `"arib-std-b67"`.
     public let transferFunction: String?
+    /// YCbCr matrix name, such as `"bt709"` or `"bt2020nc"`.
     public let yCbCrMatrix: String?
+    /// Quantization range.
     public let range: Range
+    /// Chroma sample location name, such as `"left"` or `"topleft"`, when tagged.
     public let chromaLocation: String?
+    /// Bits per component.
     public let bitDepth: Int
+    /// SMPTE ST 2086 mastering display metadata, when present.
     public let masteringDisplay: MasteringDisplay?
+    /// MaxCLL and MaxFALL content light levels, when present.
     public let contentLightLevel: ContentLightLevel?
+    /// Dolby Vision decoder configuration record, when present.
     public let dolbyVision: DolbyVisionConfig?
 
+    /// Creates color metadata. Names follow FFmpeg's descriptors.
     public init(
         primaries: String? = nil,
         transferFunction: String? = nil,
@@ -152,16 +179,25 @@ public struct ColorMetadata: Sendable, Hashable {
 
 /// Source picture properties, delivered in display order even when the decoder reorders packets.
 public struct FrameMetadata: Sendable, Hashable {
+    /// Presentation time of the frame.
     public let pts: RationalTime
+    /// Frame duration, when known.
     public let duration: RationalTime?
+    /// Seek generation that produced the frame.
     public let generation: UInt64
+    /// True when the decoder flagged the frame interlaced.
     public let interlaced: Bool
+    /// True when the top field is first in time.
     public let topFieldFirst: Bool
+    /// Field order of the stream.
     public let fieldOrder: FieldOrder
     /// FFmpeg's extra field count and picture type. VideoToolbox does not expose these.
     public let repeatPict: Int?
+    /// Picture type letter from FFmpeg (`"I"`, `"P"` or `"B"`), when known.
     public let pictureType: String?
+    /// True for a keyframe.
     public let isKeyframe: Bool
+    /// Effective colorimetry of the frame.
     public let color: ColorMetadata
 
     /// True when the source frame or stream is flagged interlaced (hosts can suggest enabling deinterlacing).
@@ -170,12 +206,17 @@ public struct FrameMetadata: Sendable, Hashable {
     }
 }
 
+/// The active decode pipeline (requires ``PsychoFrameCapability/pipelineTelemetry``).
 public struct ActivePipelineInfo: Sendable, Hashable {
+    /// Decoder name: the libavcodec codec name for software decode, or `"VideoToolbox (<codec>)"`.
     public let decoderName: String
+    /// True when VideoToolbox decodes the stream.
     public let isHardwareAccelerated: Bool
+    /// Coded frame size in pixels.
     public let codedSize: VideoSize
     /// Core Video FourCC of the buffer accepted by the renderer.
     public let pixelFormat: OSType
+    /// Short colorimetry summary (primaries, transfer, matrix, range and bit depth).
     public let colorSpaceSummary: String
     /// Decode failures, decoder drops and failed enqueues, excluding seeks and flushes.
     public internal(set) var droppedFrames: Int
@@ -183,11 +224,16 @@ public struct ActivePipelineInfo: Sendable, Hashable {
 
 /// Live opt-in playback telemetry populated only when `.pipelineTelemetry` is enabled.
 public struct PlaybackDiagnostics: Sendable, Hashable {
+    /// Frames dropped since the media opened.
     public var droppedFrameCount: Int
+    /// Decode time of the most recent frame, in milliseconds.
     public var lastDecodeTimeMs: Double
+    /// Measured presentation rate, in frames per second.
     public var effectiveFPS: Double
+    /// Audio and video clock offset, in milliseconds.
     public var avSyncOffsetMs: Double
 
+    /// Creates a diagnostics value.
     public init(
         droppedFrameCount: Int = 0,
         lastDecodeTimeMs: Double = 0,

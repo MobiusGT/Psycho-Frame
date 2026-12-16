@@ -5,22 +5,33 @@ import Foundation
 import ReelCore
 import ReelEngine
 
+/// Sample statistics for one waveform bucket, across all channels.
 public struct AudioPeakBucket: Sendable, Hashable {
+    /// Lowest sample value in the bucket.
     public let min: Float
+    /// Highest sample value in the bucket.
     public let max: Float
+    /// Root mean square of the bucket's samples.
     public let rms: Float
 }
 
+/// Waveform peaks for one audio track, in equal-length buckets.
 public struct AudioWaveformPeaks: Sendable, Hashable {
+    /// Peak buckets in timeline order.
     public let buckets: [AudioPeakBucket]
+    /// Absolute container stream index of the measured track.
     public let trackIndex: Int
+    /// Sample rate of the decoded track, in hertz.
     public let sampleRate: Int
     /// First audible sample, in the original stream ticks when exactly representable.
     public let startTime: RationalTime
+    /// Time covered by all buckets together.
     public let duration: RationalTime
 }
 
 extension PsychoFrameTools {
+    /// Decodes `trackIndex` (or the default audio track) off the clock into `bucketCount` peak buckets.
+    /// Throws ``TimelineError/invalidArgument`` when `bucketCount` is outside `1...10_000_000`.
     public static func extractWaveformPeaks(
         from source: MediaSource, trackIndex: Int? = nil, bucketCount: Int
     ) async throws -> AudioWaveformPeaks {

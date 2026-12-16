@@ -7,10 +7,14 @@ public typealias Rational = ReelCore.Rational
 /// An absolute stream timestamp and its position relative to the stream origin, in the same ticks.
 /// Durations use a zero origin. No intermediate floating-point or microsecond rescaling is involved.
 public struct RationalTime: Hashable, Sendable {
+    /// Absolute container timestamp in ``timebase`` ticks.
     public let rawPTS: Int64
+    /// Timestamp relative to the stream start, in the same ticks.
     public let normalizedPTS: Int64
+    /// Stream time base (seconds per tick).
     public let timebase: Rational
 
+    /// Creates a time from a container timestamp and the stream's start timestamp.
     public init(rawPTS: Int64, startPTS: Int64 = 0, timebase: Rational) {
         self.rawPTS = rawPTS
         self.normalizedPTS = Int64(clamping: Int128(rawPTS) - Int128(startPTS))
@@ -21,7 +25,9 @@ public struct RationalTime: Hashable, Sendable {
     public var rawCMTime: CMTime { convert(rawPTS) }
     /// Zero-based editor time.
     public var cmTime: CMTime { convert(normalizedPTS) }
+    /// ``rawCMTime`` in milliseconds.
     public var rawMilliseconds: Double { rawCMTime.seconds * 1_000 }
+    /// ``cmTime`` (normalized) in milliseconds.
     public var milliseconds: Double { cmTime.seconds * 1_000 }
 
     private func convert(_ ticks: Int64) -> CMTime {

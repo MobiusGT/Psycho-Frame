@@ -6,13 +6,21 @@ import ReelEngine
 
 /// Per-session VUI color override allowing host apps to correct missing or mistagged DVD/fansub metadata.
 public struct ColorOverride: Sendable, Hashable {
+    /// Color primaries to assume for display. Raw values are FFmpeg names.
     public enum Primaries: String, Sendable, Hashable, CaseIterable {
+        /// BT.709 (HD).
         case bt709 = "bt709"
+        /// BT.2020 (UHD, HDR10 and HLG).
         case bt2020 = "bt2020"
+        /// Display P3 (SMPTE EG 432-1, D65 white).
         case displayP3 = "smpte432"
+        /// DCI-P3 (SMPTE RP 431-2, DCI white).
         case dciP3 = "smpte431"
+        /// BT.470 System B/G (625-line PAL).
         case bt470bg = "bt470bg"
+        /// SMPTE 170M (525-line NTSC, BT.601).
         case smpte170m = "smpte170m"
+        /// SMPTE 240M (early HDTV).
         case smpte240m = "smpte240m"
 
         var cvAttachment: String {
@@ -27,13 +35,21 @@ public struct ColorOverride: Sendable, Hashable {
         }
     }
 
+    /// Transfer function to assume for display. Raw values are FFmpeg names.
     public enum Transfer: String, Sendable, Hashable, CaseIterable {
+        /// BT.709 SDR gamma.
         case bt709 = "bt709"
+        /// SMPTE 170M SDR gamma (same curve as BT.709).
         case smpte170m = "smpte170m"
+        /// sRGB (IEC 61966-2-1).
         case srgb = "iec61966-2-1"
+        /// Linear light.
         case linear = "linear"
+        /// Pure 2.2 gamma.
         case gamma22 = "bt470m"
+        /// PQ (SMPTE ST 2084), used by HDR10.
         case pq = "smpte2084"
+        /// Hybrid Log-Gamma (ARIB STD-B67).
         case hlg = "arib-std-b67"
 
         var cvAttachment: String {
@@ -52,11 +68,17 @@ public struct ColorOverride: Sendable, Hashable {
         }
     }
 
+    /// YCbCr to RGB matrix to assume for display. Raw values are FFmpeg names.
     public enum Matrix: String, Sendable, Hashable, CaseIterable {
+        /// BT.709 (HD).
         case bt709 = "bt709"
+        /// BT.601 (SD, SMPTE 170M).
         case bt601 = "smpte170m"
+        /// BT.470 System B/G (PAL SD, same coefficients as BT.601).
         case bt470bg = "bt470bg"
+        /// BT.2020 non-constant luminance (UHD, HDR10 and HLG).
         case bt2020 = "bt2020nc"
+        /// SMPTE 240M.
         case smpte240m = "smpte240m"
 
         var cvAttachment: String {
@@ -69,11 +91,16 @@ public struct ColorOverride: Sendable, Hashable {
         }
     }
 
+    /// Primaries override, or `nil` to keep the stream's tag.
     public var primaries: Primaries?
+    /// Transfer override, or `nil` to keep the stream's tag.
     public var transfer: Transfer?
+    /// Matrix override, or `nil` to keep the stream's tag.
     public var matrix: Matrix?
+    /// Range override, or `nil` to keep the stream's flag.
     public var range: ColorMetadata.Range?
 
+    /// Creates an override. Fields left `nil` keep the stream's own tags.
     public init(
         primaries: Primaries? = nil,
         transfer: Transfer? = nil,
@@ -86,6 +113,7 @@ public struct ColorOverride: Sendable, Hashable {
         self.range = range
     }
 
+    /// True when no field overrides anything.
     public var isEmpty: Bool {
         primaries == nil && transfer == nil && matrix == nil && range == nil
     }

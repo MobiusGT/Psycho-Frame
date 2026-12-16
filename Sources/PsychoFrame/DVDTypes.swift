@@ -32,6 +32,7 @@ public enum PsychoFrameError: Error, Sendable, Hashable, LocalizedError {
     /// Parsing `.mpls` or `.clpi` structures or reading a clip failed.
     case bdmvReadFailed(String)
 
+    /// A readable description of the error for display.
     public var errorDescription: String? {
         switch self {
         case .dvdUnsupportedInBuildFlavor:
@@ -66,16 +67,21 @@ public enum PsychoFrameError: Error, Sendable, Hashable, LocalizedError {
 
 /// Broadcast video standard reported by a DVD Video Title Set (`VTS_XX_0.IFO`).
 public enum DVDVideoStandard: String, Sendable, Hashable, CaseIterable {
+    /// 525-line NTSC (29.97 fps).
     case ntsc
+    /// 625-line PAL (25 fps).
     case pal
 }
 
 /// Runtime availability of an optional, user-installed `libdvdcss` dynamic library.
 /// Psycho Frame never bundles or downloads `libdvdcss`.
 public struct DVDCSSStatus: Sendable, Hashable {
+    /// True when a user-installed `libdvdcss` library can be loaded.
     public let available: Bool
+    /// Location of the loadable `libdvdcss` library, when found.
     public let libraryURL: URL?
 
+    /// Creates a status value.
     public init(available: Bool, libraryURL: URL? = nil) {
         self.available = available
         self.libraryURL = libraryURL
@@ -86,11 +92,15 @@ public struct DVDCSSStatus: Sendable, Hashable {
 public struct DVDChapterInfo: Sendable, Hashable, Identifiable {
     /// 1-based chapter index within the title.
     public let index: Int
+    /// Chapter start, relative to the title start, in 90 kHz ticks.
     public let startTime: RationalTime
+    /// Chapter length in 90 kHz ticks.
     public let duration: RationalTime
 
+    /// The chapter ``index``.
     public var id: Int { index }
 
+    /// Creates a chapter.
     public init(index: Int, startTime: RationalTime, duration: RationalTime) {
         self.index = index
         self.startTime = startTime
@@ -115,8 +125,10 @@ public struct DVDTrackInfo: Sendable, Hashable, Identifiable {
     /// True when the IFO marks the track forced (for example DVD subpicture `code_extension == 9`).
     public let isForced: Bool
 
+    /// The track ``streamIndex``.
     public var id: Int { streamIndex }
 
+    /// Creates a track description.
     public init(
         streamIndex: Int,
         streamID: Int,
@@ -150,6 +162,7 @@ public struct DVDTitleInfo: Sendable, Hashable, Identifiable {
     public let duration: RationalTime
     /// Nominal video frame rate (`30000/1001` for NTSC, `25/1` for PAL).
     public let frameRate: Rational
+    /// NTSC or PAL, from the title set's video attributes.
     public let videoStandard: DVDVideoStandard
     /// Coded picture dimensions (e.g. `720x480` NTSC, `720x576` PAL).
     public let codedSize: CGSize
@@ -157,16 +170,21 @@ public struct DVDTitleInfo: Sendable, Hashable, Identifiable {
     public let aspectRatio: Rational
     /// Number of angles available for this title (`>= 1`).
     public let angleCount: Int
+    /// Chapters (PTTs) in order.
     public let chapters: [DVDChapterInfo]
+    /// Active audio tracks in DVD stream order.
     public let audioTracks: [DVDTrackInfo]
+    /// Active subpicture tracks in DVD stream order.
     public let subtitleTracks: [DVDTrackInfo]
     /// True when the title has zero duration or contains only sub-second padding/dummy cells.
     public let isStub: Bool
     /// True when title VOB sectors have CSS PES scrambling bits set and could not be decrypted.
     public let isCSSEncrypted: Bool
 
+    /// The global ``titleIndex``.
     public var id: Int { titleIndex }
 
+    /// Creates a title description.
     public init(
         titleIndex: Int,
         titleSetNumber: Int,
@@ -225,6 +243,7 @@ public struct DVDCatalog: Sendable, Hashable {
         titles.lazy.filter { !$0.isStub }.max { $0.duration.milliseconds < $1.duration.milliseconds }
     }
 
+    /// Creates a catalog.
     public init(
         rootURL: URL,
         videoTSURL: URL,
@@ -247,13 +266,18 @@ public struct DVDCatalog: Sendable, Hashable {
 /// A resolved drop or Open panel selection. Pass the whole value to `load(_:)`
 /// to keep a standalone title set available until the last player closes.
 public struct ResolvedMediaSelection: Sendable {
+    /// The media to open: a file, a DVD title or a Blu-ray playlist.
     public let source: MediaSource
+    /// The DVD catalog when the selection resolved to a DVD.
     public let catalog: DVDCatalog?
+    /// The title set of the dropped files when only part of a disc was selected.
     public let preferredTitleSetNumber: Int?
     let staging: DVDStaging?
     /// The Blu-ray catalog when the selection resolved to a BDMV folder or `.mpls` playlist.
     public internal(set) var bdmvCatalog: BDMVCatalog?
 
+    /// The same selection with DVD title `index` chosen. Throws ``PsychoFrameError/dvdTitleOutOfRange(requested:available:)``
+    /// when the title does not exist or is a stub.
     public func selectingTitle(_ index: Int) throws -> Self {
         guard let catalog, catalog.titles.contains(where: { $0.id == index && !$0.isStub }) else {
             throw PsychoFrameError.dvdTitleOutOfRange(requested: index, available: catalog?.titles.count ?? 0)

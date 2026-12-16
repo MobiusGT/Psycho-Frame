@@ -27,19 +27,21 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | PsychoFrame | `Sources/PsychoFrame/PlaybackClock.swift`, `RationalTime.swift`, `VideoPacketIndex.swift` | `PlaybackClock.times(every:)`, exact PTS, frame and keyframe lookup |
 | PsychoFrame | `Sources/PsychoFrame/GOPRingBuffer.swift`, `TappedVideoFrame.swift`, `FrameCapture.swift` | GOP cache, zero-copy frame tap, `captureFrame(atMs:includeSubtitles:)` |
 | PsychoFrame | `Sources/PsychoFrame/VideoMetadata.swift`, `PlaybackTelemetry.swift`, `ColorOverride.swift` | `FrameMetadata`, `ActivePipelineInfo`, `PlaybackDiagnostics`, `ColorOverride` |
+| PsychoFrame | `Sources/PsychoFrame/HDROutput.swift` | `hdrOutputEnabled` layer seam: `HDROutputMode`, `HDROutputLayerPolicy` (EDR on, SDR tone map off) |
 | PsychoFrame | `Sources/PsychoFrame/PlaybackRange.swift`, `PlaybackComparison.swift`, `TimelineAudio.swift` | `playRange`, A/B source swap, external audio, peaks, step bursts |
 | PsychoFrame | `Sources/PsychoFrame/LiveASSEngine.swift`, `SubtitleTypes.swift`, `EmbeddedSubtitleStream.swift` | Per-player libass, `LiveASSSlot`, `RenderedSubtitleRect` |
 | PsychoFrame | `Sources/PsychoFrame/DVDTypes.swift`, `DVDSelection.swift`, `DVDSourceProvider.swift` | `DVDCatalog`, `DVDFolderResolver.resolve`, `ResolvedMediaSelection` |
 | PsychoFrame | `Sources/PsychoFrame/DVDTitleExporter.swift`, `LosslessClip.swift`, `MediaProber.swift` | `exportDVDTitleLossless`, `exportLosslessClip`, `PsychoFrameTools.probe` |
 | PsychoFrame | `Sources/PsychoFrame/BDMVTypes.swift`, `BDMVSourceProvider.swift`, `BDMVSelection.swift` | `BDMVCatalog`, MPLS/CLPI parsers, `FolderBDMVSourceProvider`, `selectingPlaylist`, `catalogBDMV` |
 | PsychoFrame | `Sources/PsychoFrame/BDMVPlaylistExporter.swift` | `exportBDMVPlaylistLossless` (MKV, LPCM rewrap, PGS merge); format notes in `docs/reference/bdmv.md` |
+| DocC | `Sources/PsychoFrame/PsychoFrame.docc/` | Landing `PsychoFrame.md`, controller topics and four articles; every public symbol has `///` docs |
 | Harness | `Examples/PsychoFrameHarness/Package.swift`, `.swiftlint.yml` | Separate package (testing and inspection only), child lint config; root manifest never references it |
 | Harness | `.../Sources/PsychoFrameHarness/Entry.swift` | `Entry.main`: `--self-test`, `--smoke-test`, `--snapshot`, else the window |
 | Harness | `.../Sources/PsychoFrameHarness/HarnessApp.swift` | `HarnessApp`, `HarnessDelegate` (Open With, About), `HarnessCommands` menus |
 | Harness | `.../Sources/PsychoFrameHarness/Session.swift` | `Session`, `EngineOptions`, `InspectorTab`, DVD title and BDMV playlist, angle and export |
-| Harness | `.../Sources/PsychoFrameHarness/Workspace.swift`, `TopBar.swift`, `TransportBar.swift` | Stage, `Guides`, `HarnessGlass`, docked `TopBar`, `TransportBar`, leaf `ClockReadout` and `Playhead` |
-| Harness | `.../Sources/PsychoFrameHarness/HoverHelp.swift`, `PillPicker.swift`, `HelpCatalog.swift` | `hoverHelp(_:)`, `hoverHelpRegion(_:)`, `HoverTipLayout` (no-cover placement), `PillPicker`, every `HoverTip` |
-| Harness | `.../Sources/PsychoFrameHarness/Inspector.swift` | Picture, Tracks, Disc (DVD and BDMV browsers) and Telemetry panes |
+| Harness | `.../Sources/PsychoFrameHarness/Workspace.swift`, `TopBar.swift`, `TransportBar.swift` | Stage (double-click full screen, drag pan), `Guides`, `HarnessGlass`, `TopBar`, `TransportBar`, leaf `ClockReadout` and `Playhead` |
+| Harness | `.../Sources/PsychoFrameHarness/HoverHelp.swift`, `PillPicker.swift`, `HelpCatalog.swift` | `hoverHelp(_:)`, `hoverHelpRegion(_:)`, `HoverTipLayout` (no-cover placement), `PillPicker` and `PillStyle` states, every `HoverTip` |
+| Harness | `.../Sources/PsychoFrameHarness/Inspector.swift` | Picture (HDR, geometry, color), Tracks, Disc (DVD and BDMV browsers) and Telemetry panes |
 | Harness | `.../Sources/PsychoFrameHarness/Shortcuts.swift`, `SidecarSubtitle.swift` | `PlayerShortcut`, focus-safe `KeyRouter`, sidecar to ASS conversion |
 | Harness | `.../Sources/PsychoFrameHarness/Verification.swift`, `Snapshots.swift`, `Fixtures.swift` | Headless checks, offscreen snapshots, synthetic media |
 | scripts | `scripts/deps.sh`, `scripts/package-xcframework.sh` | Static arm64 FFmpeg and libass, `PsychoFrameDeps.xcframework` (do not edit casually) |

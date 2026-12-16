@@ -8,15 +8,24 @@ import ReelEngine
 
 /// Zero-copy native YCbCr frame snapshot with lazy CPU BGRA/CGImage conversion and deterministic luma checksum.
 public struct TappedVideoFrame: Sendable {
+    /// The decoder's native, IOSurface-backed pixel buffer (bi-planar YCbCr for most streams). Read only.
     public let pixelBuffer: CVReadOnlyPixelBuffer
+    /// Exact presentation time of the frame.
     public let pts: RationalTime
+    /// Frame duration, when known.
     public let duration: RationalTime?
+    /// Source frame metadata as decoded.
     public let metadata: FrameMetadata
+    /// Colorimetry after the controller's ``ColorOverride``, used by ``makeBGRA()`` and ``makeCGImage()``.
     public let effectiveColorMetadata: ColorMetadata
+    /// Which decoder produced the frame (VideoToolbox or software).
     public let decoderKind: VideoDecoderKind
+    /// Seek generation that produced the frame.
     public let generation: UInt64
+    /// Field order of the stream.
     public let fieldOrder: FieldOrder
 
+    /// Creates a frame snapshot.
     public init(
         pixelBuffer: CVReadOnlyPixelBuffer,
         pts: RationalTime,
@@ -39,9 +48,13 @@ public struct TappedVideoFrame: Sendable {
 
     /// Convenience alias for `effectiveColorMetadata`.
     public var color: ColorMetadata { effectiveColorMetadata }
+    /// Pixel buffer width in pixels.
     public var width: Int { pixelBuffer.withUnsafeBuffer { CVPixelBufferGetWidth($0) } }
+    /// Pixel buffer height in pixels.
     public var height: Int { pixelBuffer.withUnsafeBuffer { CVPixelBufferGetHeight($0) } }
+    /// Core Video pixel format FourCC of ``pixelBuffer``.
     public var pixelFormat: OSType { pixelBuffer.withUnsafeBuffer { CVPixelBufferGetPixelFormatType($0) } }
+    /// True when the frame or its stream is flagged interlaced.
     public var isInterlaced: Bool { metadata.isSourceInterlaced }
 
     /// Boxes a freshly created, unshared `CVPixelBuffer` across `withUnsafeBuffer`'s `sending` boundary.

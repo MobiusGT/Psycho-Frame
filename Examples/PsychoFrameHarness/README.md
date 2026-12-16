@@ -29,7 +29,7 @@ harness=build/PsychoFrameHarness.app/Contents/MacOS/PsychoFrameHarness
 `swift build --package-path Examples/PsychoFrameHarness` builds the same executable without the
 bundle. The self-test needs Metal, the GPL build, and ffmpeg with libx264 and mkvpropedit on PATH;
 it generates its media in temporary storage and shares the synthetic DVD generator through a
-relative source symlink. The smoke test takes a local video or DVD directory. Both stop on the first
+relative source symlink. The smoke test takes a local video, DVD directory or decrypted Blu-ray folder. Both stop on the first
 failure, return nonzero, write optional JSON and always disable audio output. Snapshots render each
 inspector tab offscreen in dark mode with synthetic artwork and flat stand-ins for Liquid Glass.
 
@@ -37,15 +37,22 @@ inspector tab offscreen in dark mode with synthetic artwork and flat stand-ins f
 
 Launch without arguments. The chromeless viewport fills the stage; the glass transport floats at
 the bottom and fades while playing once the pointer rests. Drop video files, a `VIDEO_TS` folder, a
-UDF `.iso` or paired `.IFO`/`.BUP`/`.VOB` files on the stage. Drop `.ass`, `.ssa`, `.srt` or `.vtt` on
-a loaded video to replace the active live ASS slot without unloading it.
+UDF `.iso`, paired `.IFO`/`.BUP`/`.VOB` files, or a decrypted Blu-ray disc folder, `BDMV` folder or
+`.mpls` playlist on the stage. Drop `.ass`, `.ssa`, `.srt` or `.vtt` on a loaded video to replace the
+active live ASS slot without unloading it.
+
+Double-click the picture to enter or leave full screen, the same as Control-Command-F. A single
+click on the picture ends text editing so single-key shortcuts work again, and dragging the picture
+pans it above 100% zoom. Clicks on the top bar, transport, inspector and empty-stage buttons keep
+their own behavior.
 
 The inspector (Command-I) has four tabs. Picture: decoder, deinterlace (off under raw software
-decode), crop, aspect, scaling, zoom 100% to 400% with pan, and color override. Tracks: audio and
+decode), HDR on or off (native EDR output or tone-mapped SDR for HDR10 and HLG; SDR video is
+unaffected), crop, aspect, scaling, zoom 100% to 400% with pan, and color override. Tracks: audio and
 embedded subtitle tracks, visibility, the A/B live ASS editor, custom fonts, waveform and overlays.
-DVD: titles, angles, chapters and lossless MKV export. Telemetry: pipeline, colorimetry, field
-order, repeat pict, picture type, drops, GOP ring buffer, A-B range, off-clock capture and the
-self-test. Safe areas show 93% action and 90% title bounds; overlapping subtitle boxes turn red.
+Disc: DVD titles or Blu-ray playlists, angles, chapters and lossless MKV export. Telemetry:
+pipeline, colorimetry, field order, repeat pict, picture type, drops, GOP ring buffer, A-B range,
+off-clock capture and the self-test. Safe areas show 93% action and 90% title bounds; overlapping subtitle boxes turn red.
 Audio stays silent unless the host enables `REEL_ALLOW_AUDIO`.
 
 ## Keyboard shortcuts
@@ -56,7 +63,7 @@ Single-key shortcuts never fire while a text field or the ASS editor has focus.
 | --- | --- |
 | Command-O / Shift-Command-O | Open media / Open DVD folder or ISO |
 | Command-W / Command-Q | Close window / Quit |
-| Control-Command-F | Toggle full screen |
+| Control-Command-F or double-click the picture | Toggle full screen |
 | Command-I | Show or hide the inspector |
 | Space | Play or pause |
 | , / . | Step back / forward 1 frame |
