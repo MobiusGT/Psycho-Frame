@@ -63,7 +63,7 @@ extension PsychoFrameController {
     /// Video that is HDR after `colorOverride` and is shown with EDR headroom. Subtitles dim toward
     /// `subtitleReferenceWhiteNits` only in this state; tone-mapped SDR output keeps them at SDR white.
     var displayedVideoIsHDR: Bool {
-        effectiveVideoIsHDR && hdrOutputEnabled
+        hdrOutputMode == .extendedDynamicRange
     }
 
     var hdrOutputLayerPolicy: HDROutputLayerPolicy {

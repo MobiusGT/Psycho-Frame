@@ -121,6 +121,7 @@ public final class PsychoFrameController {
     @ObservationIgnored private var handler: PlaybackTelemetry.Handler?
     @ObservationIgnored private var events: Task<Void, Never>?
     @ObservationIgnored var opening: Task<MediaInfo, Error>?
+    @ObservationIgnored private var openRevision: UInt64 = 0
     @ObservationIgnored private var dvdStaging: DVDStaging?
     @ObservationIgnored var indexing: Task<Void, Never>?
     @ObservationIgnored private var networkIndex = false
@@ -280,7 +281,10 @@ public final class PsychoFrameController {
     @discardableResult
     public func openBDMVPlaylist(_ folderURL: URL, playlistID: Int, angle: Int = 1) async throws -> MediaInfo {
         try requireCapability(.bdmvCatalog)
+        openRevision &+= 1
+        let revision = openRevision
         let catalog = try await PsychoFrameTools.catalogBDMV(at: folderURL)
+        guard revision == openRevision else { throw CancellationError() }
         return try await open(.bdmvPlaylist(folderURL: catalog.rootURL, playlistID: playlistID, angle: angle), catalog: nil, bdmvCatalog: catalog)
     }
 
@@ -312,6 +316,7 @@ public final class PsychoFrameController {
         _ = try source.url
         try Task.checkCancellation()
         try staging?.acquire()
+        openRevision &+= 1
         let previousStaging = dvdStaging
         dvdStaging = staging
         networkIndex = false
@@ -482,6 +487,7 @@ public final class PsychoFrameController {
                 engine = nil
                 sessionDisplayLayer = nil
                 activeSource = nil
+                self.bdmvCatalog = nil
                 observation?.setHandler(nil)
                 observation = nil
                 ringBuffer?.evictAll()
@@ -697,6 +703,7 @@ public final class PsychoFrameController {
 
     /// Closes the media and returns to idle. The mounted viewport and subtitle layer stay attached.
     public func close() async {
+        openRevision &+= 1
         cancelIndexing()
         let staging = dvdStaging
         dvdStaging = nil

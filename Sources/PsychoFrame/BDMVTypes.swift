@@ -165,7 +165,8 @@ public struct BDMVPlaylistInfo: Sendable, Hashable, Identifiable {
 }
 
 /// The playable playlists of a decrypted Blu-ray folder: missing-clip playlists, stubs under
-/// five seconds and duplicates (same clips and times) are left out.
+/// five seconds and duplicates (same clips and times) are left out. A selection made by opening a
+/// specific playlist also retains that playlist, even if it is a stub or duplicate.
 public struct BDMVCatalog: Sendable, Hashable {
     /// The folder that contains `BDMV/`.
     public let rootURL: URL

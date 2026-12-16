@@ -203,6 +203,7 @@ final class Verification {
                     tip(card, CGRect(x: chrome.inspector.minX + 16, y: y, width: 300, height: 20), .inspector, chrome, size)
                 }
                 + [16, size.width - 40].map { x in tip(card, CGRect(x: x, y: 6, width: 22, height: 20), .topBar, chrome, size) }
+                + [tip(card, CGRect(x: chrome.inspector.minX - 60, y: 60, width: 44, height: 22), .stage, chrome, size)]
                 + [tip(card, CGRect(x: 60, y: chrome.transportBar.minY + 12, width: 400, height: 28), .transportBar, chrome, size, gap: 40)]
             return rects.allSatisfy { rect in
                 [chrome.topBar, chrome.transportBar, chrome.inspector].allSatisfy { !rect.intersects($0) }

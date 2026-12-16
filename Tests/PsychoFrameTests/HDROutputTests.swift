@@ -119,7 +119,10 @@ import Testing
         try await controller.open(.file(url))
         #expect(controller.hdrOutputMode == .toneMappedToSDR)
         #expect(layer.preferredDynamicRange == .standard)
+        controller.hdrOutputEnabled = true
         await controller.close()
+        #expect(!controller.subtitleDynamicRangePolicy.isVideoHDR)
+        #expect(controller.subtitleDynamicRangePolicy.linearLuminanceScale == 1)
     }
 
     @Test func sdrSourceIgnoresTheToggleAndColorOverrideDrivesTheMode() async throws {
@@ -153,6 +156,15 @@ import Testing
         #expect(controller.hdrOutputMode == .toneMappedToSDR)
         controller.hdrOutputEnabled = true
         #expect(controller.hdrOutputMode == .extendedDynamicRange)
+        controller.colorOverride = ColorOverride(transfer: .hlg)
+        let replacement = AVSampleBufferDisplayLayer()
+        controller.attach(displayLayer: replacement)
+        #expect(controller.subtitleDynamicRangePolicy.isVideoHDR)
+        #expect(replacement.preferredDynamicRange == .high)
+        controller.hdrOutputEnabled = false
+        #expect(replacement.toneMapMode == .ifSupported)
+        #expect(controller.sessionDisplayLayer?.preferredDynamicRange == .standard)
+        #expect(!controller.subtitleDynamicRangePolicy.isVideoHDR)
         controller.colorOverride = nil
         #expect(controller.hdrOutputMode == .standardDynamicRange)
         await controller.close()

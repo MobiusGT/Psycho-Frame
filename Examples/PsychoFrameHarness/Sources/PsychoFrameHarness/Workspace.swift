@@ -118,7 +118,7 @@ private final class IdleTimer {
 private struct Picture: View {
     let session: Session
     @State private var content = CGRect.zero
-    @State private var panStart: CGPoint?
+    @GestureState private var panStart: CGPoint?
     @Environment(\.displayScale) private var scale
 
     var body: some View {
@@ -146,22 +146,23 @@ private struct Picture: View {
     }
 
     /// Double-click toggles full screen like Control-Command-F. A single click ends text editing so
-    /// player shortcuts work again, and a drag pans the picture above 100% zoom. The three run
-    /// simultaneously, so none waits on another.
+    /// player shortcuts work again. A drag takes precedence once it crosses the pan threshold.
     private var stageGesture: some Gesture {
-        TapGesture(count: 2)
+        let clicks = TapGesture(count: 2)
             .onEnded { HarnessDelegate.toggleFullScreen() }
-            .simultaneously(with: TapGesture().onEnded { NSApp.keyWindow?.makeFirstResponder(nil) })
-            .simultaneously(with: DragGesture(minimumDistance: 4)
-                .onChanged { value in pan(by: value.translation) }
-                .onEnded { _ in panStart = nil })
+            .exclusively(before: TapGesture().onEnded { NSApp.keyWindow?.makeFirstResponder(nil) })
+        return DragGesture(minimumDistance: 4)
+            .updating($panStart) { _, start, _ in
+                if start == nil { start = session.player.viewportTransform.pan }
+            }
+            .onChanged { value in pan(by: value.translation) }
+            .exclusively(before: clicks)
     }
 
     private func pan(by translation: CGSize) {
         let player = session.player
         guard player.viewportTransform.zoom > 1 else { return }
         let start = panStart ?? player.viewportTransform.pan
-        panStart = start
         // Same limits as the inspector's pan sliders.
         let limit = CGSize(width: max(1, player.videoContentRect.width / 2), height: max(1, player.videoContentRect.height / 2))
         var transform = player.viewportTransform

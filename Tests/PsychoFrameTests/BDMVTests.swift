@@ -10,6 +10,45 @@ import Testing
 @Suite(.serialized) struct BDMVTests {
     // MARK: Parsing and resolution
 
+    @Test func malformedRecordsCannotBorrowBytesFromTheNextRecord() async throws {
+        let fixture = try await SyntheticBDMVFixture()
+        let data = BDMVBytes([UInt8](try Data(contentsOf: fixture.playlistURL(1))), name: "00001.mpls")
+        let list = Int(try data.u32(8))
+        let marks = Int(try data.u32(12))
+        let item = list + 10
+        let stn = item + 2 + 32
+        let entry = stn + 2 + 14
+        let attributes = entry + 1 + (try data.u8(entry))
+        let second = item + 2 + (try data.u16(item))
+        #expect(throws: PsychoFrameError.self) { try data.require(Int.max, 1) }
+        for count in [15, 39, item + 1, marks - 1, data.count - 1] {
+            #expect(throws: PsychoFrameError.self) {
+                try MPLSParser.parse(BDMVBytes(Array(data.bytes.prefix(count)), name: data.name))
+            }
+        }
+        let mutations: [(Int, UInt8)] = [
+            (8, 255), (list + 3, 0), (item + 1, 0), (second + 1, 31), (item + 2 + 12, 255),
+            (item + 2 + 10, 0x11), (stn + 1, 13), (stn + 1, 255), (entry, 2), (entry, 255),
+            (attributes, 0), (attributes, 255), (marks + 3, 2)
+        ]
+        for (offset, value) in mutations {
+            var bytes = data.bytes
+            bytes[offset] = value
+            #expect(throws: PsychoFrameError.self, "Offset \(offset), value \(value)") {
+                try MPLSParser.parse(BDMVBytes(bytes, name: data.name))
+            }
+        }
+        var bytes = data.bytes
+        bytes[marks + 8] = 255
+        #expect(try MPLSParser.parse(BDMVBytes(bytes, name: data.name)).marks.count == 3)
+        let clpi = fixture.bdmvURL.appending(path: "CLIPINF/00001.clpi")
+        var clip = [UInt8](try Data(contentsOf: clpi))
+        let sequence = Int(try BDMVBytes(clip, name: "clip").u32(8))
+        #expect(CLPIParser.firstPresentationTime(BDMVBytes(clip, name: "clip")) == 180_000)
+        clip[sequence + 3] = 21
+        #expect(CLPIParser.firstPresentationTime(BDMVBytes(clip, name: "clip")) == nil)
+    }
+
     @Test func catalogParsesPlayItemsAnglesSTNChaptersAndFilters() async throws {
         let fixture = try await SyntheticBDMVFixture()
         let catalog = try await PsychoFrameTools.catalogBDMV(at: fixture.discRootURL)
@@ -76,6 +115,8 @@ import Testing
             return
         }
         #expect(stubID == 2)
+        #expect(stub.bdmvCatalog?.playlist(stubID)?.chapters.count == 1)
+        #expect(disc.bdmvCatalog?.playlist(stubID) == nil)
 
         let second = try disc.selectingPlaylist(4, angle: 2)
         guard case .bdmvPlaylist(_, 4, 2) = second.source else {
@@ -120,6 +161,26 @@ import Testing
     }
 
     // MARK: Playback
+
+    @Test func splicerHonorsAbortEvenWithBufferedDataAndResetsOnRewind() async throws {
+        let fixture = try await SyntheticBDMVFixture()
+        let interrupt = ReadInterrupt()
+        let source = MediaSource.bdmvPlaylist(folderURL: fixture.discRootURL, playlistID: 1)
+        let reader = try source.openEngineReader(interrupt: interrupt)
+        let first = try #require(try reader.readPacket())
+        var last: [Int: Int64] = [:]
+        while let packet = try reader.readPacket() {
+            guard let dts = packet.rawDTS else { continue }
+            if let previous = last[packet.streamIndex] { #expect(dts > previous) }
+            last[packet.streamIndex] = dts
+        }
+        #expect(last.count == 3)
+        try reader.rewind()
+        #expect(try reader.readPacket()?.rawPTS == first.rawPTS)
+        interrupt.abort()
+        #expect(throws: FFmpegError.self) { try reader.readPacket() }
+        #expect(throws: FFmpegError.self) { try reader.rewind() }
+    }
 
     @Test func probeSplicesPlayItemsWithSTNLanguagesAndChapters() async throws {
         let fixture = try await SyntheticBDMVFixture()
@@ -203,6 +264,66 @@ import Testing
     }
 
     // MARK: Lossless export
+
+    @Test func wholeExportKeepsVideoBeforeTheFirstEntryMark() async throws {
+        let fixture = try await SyntheticBDMVFixture()
+        let url = fixture.playlistURL(1)
+        var bytes = [UInt8](try Data(contentsOf: url))
+        let marks = Int(try BDMVBytes(bytes, name: "playlist").u32(12))
+        bytes[marks + 7] = 2 // The first mark is a link, leaving the first chapter at 1.5 s.
+        try Data(bytes).write(to: url)
+        let full = fixture.rootDirectory.appending(path: "full.mkv")
+        try await PsychoFrameTools.exportBDMVPlaylistLossless(from: fixture.discRootURL, playlistID: 1, to: full)
+        #expect(try Self.packetSummary(full).videoPackets == 144)
+        let probe = try await PsychoFrameTools.probe(.file(full))
+        #expect(probe.chapters.first?.start.milliseconds == 1_500)
+    }
+
+    @Test func missingSecondClipDuringExportLeavesNoPartialFile() async throws {
+        let fixture = try await SyntheticBDMVFixture()
+        let clip = fixture.clipURL("00002")
+        let folder = fixture.rootDirectory.appending(path: "failure", directoryHint: .isDirectory)
+        await #expect(throws: EngineError.self) {
+            try await PsychoFrameTools.exportBDMVPlaylistLossless(
+                from: fixture.discRootURL, playlistID: 1, to: folder.appending(path: "failed.mkv")
+            ) { progress in
+                if progress == 0 { try? FileManager.default.removeItem(at: clip) }
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).isEmpty)
+    }
+
+    @Test func pgsKeepsCompleteSetsAndUsesThePresentationTimestamp() throws {
+        var merger = BDMVPlaylistExporter.PGSAssembler()
+        let pcs: [UInt8] = [0x16, 0, 11] + Array(repeating: 0, count: 11)
+        let end: [UInt8] = [0x80, 0, 0]
+        #expect(try merger.append(end, pts: 1, dts: 1, position: 0).isEmpty)
+        #expect(try merger.append(pcs, pts: 2, dts: 1, position: 1).isEmpty)
+        let completed = try merger.append(end, pts: nil, dts: 0, position: -1)
+        #expect(completed.first?.bytes == pcs + end)
+        #expect(completed.first?.pts == 2)
+        let pair = try merger.append(pcs + end + pcs + end, pts: 3, dts: 2, position: 2)
+        #expect(pair.count == 2)
+        _ = try merger.append(pcs, pts: 4, dts: 3, position: 3)
+        #expect(try merger.append(end, pts: 5, dts: 4, position: 1 << 40).isEmpty)
+        #expect(throws: ClipExportError.self) { try merger.append([0x80, 0, 2], pts: 6, dts: 5, position: 4) }
+    }
+
+    @Test func lpcmRejectsTruncatedFramesAndDepthChanges() {
+        func repack(_ payload: [UInt8], width: Int) -> [UInt8]? {
+            var bytes = payload
+            return bytes.withUnsafeMutableBufferPointer { buffer in
+                var packet = AVPacket()
+                packet.data = buffer.baseAddress
+                packet.size = Int32(buffer.count)
+                return BDMVPlaylistExporter.Remuxer.repackLPCM(&packet, bytesPerSample: width, channels: 6)
+            }
+        }
+        let frame: [UInt8] = [0, 12, 0x91, 0x40, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6]
+        #expect(repack(frame, width: 2) == [0, 1, 0, 2, 0, 3, 0, 6, 0, 4, 0, 5])
+        #expect(repack(Array(frame.dropLast()), width: 2) == nil)
+        #expect(repack(frame, width: 3) == nil)
+    }
 
     @Test func losslessExportWritesMatroskaWithTracksChaptersAndMonotonicTimestamps() async throws {
         let fixture = try await SyntheticBDMVFixture()

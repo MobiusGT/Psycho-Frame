@@ -152,7 +152,7 @@ case .toneMappedToSDR: break        // HDR video tone-mapped into SDR
 - Off-clock captures, the frame tap, thumbnails and exports keep their own color handling and ignore
   the setting.
 
-## Multi Lock-on System | Subtitle authoring and fansub QC
+## Subtitle authoring and quality control
 
 Run the recipe fragments in throwing async main-actor code. Supply the movie and font URLs and the contents of two `.ass` files as strings. Register fonts once, replace only the edited slot, then switch without reparsing.
 
@@ -216,7 +216,7 @@ let still = try await controller.captureFrame(atMs: 6000, includeSubtitles: true
 
 Each pass starts at 4.5 s with an exclusive 8 s boundary. An unmuted step previews about 60 ms of active audio. The still uses the visible subtitle layers without moving the clock.
 
-## Variable Phase Shift | Raw fields, telecine and DVD inspection
+## Disc and archival inspection with raw fields and telecine
 
 `.forceSoftwareRaw` enables raw decode and enforces `deinterlaceMode` of `.off`. Use 1.0 through 4.0 for 100% to 400% of the aspect-fitted picture. Pan is clamped in points. For physical 1:1 at 100%, size the unzoomed viewport to the coded dimensions divided by the display scale.
 

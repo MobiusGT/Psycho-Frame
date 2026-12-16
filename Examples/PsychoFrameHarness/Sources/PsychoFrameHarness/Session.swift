@@ -614,14 +614,14 @@ final class Session {
             } catch {
                 if !Task.isCancelled { self?.error = Self.describe(error) }
             }
+            self?.exportTask = nil
             self?.exportProgress = nil
         }
     }
 
     func cancelExport() {
+        // Keep the export slot occupied until the cancelled task finishes cleaning up its file.
         exportTask?.cancel()
-        exportTask = nil
-        exportProgress = nil
     }
 
     // MARK: Self-test

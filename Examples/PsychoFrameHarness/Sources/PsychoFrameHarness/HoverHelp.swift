@@ -299,11 +299,11 @@ struct HoverTipLayout: Layout {
         case .stage:
             let below = anchor.maxY + gap
             let above = anchor.minY - gap - size.height
-            let fitsBelow = below + size.height <= bounds.height - margin
-            let fitsAbove = above >= margin
+            let fitsBelow = below + size.height <= bottom
+            let fitsAbove = above >= top
             let preferred = edge == .bottom ? (fitsBelow || !fitsAbove ? below : above) : (fitsAbove || !fitsBelow ? above : below)
-            return CGPoint(x: clamp(anchor.midX - size.width / 2, margin, bounds.width - margin - size.width),
-                           y: clamp(preferred, margin, bounds.height - margin - size.height))
+            return CGPoint(x: clamp(anchor.midX - size.width / 2, margin, right - size.width),
+                           y: clamp(preferred, top, bottom - size.height))
         }
     }
 }

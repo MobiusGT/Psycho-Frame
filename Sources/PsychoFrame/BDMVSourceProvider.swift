@@ -34,6 +34,7 @@ public struct FolderBDMVSourceProvider: BDMVSourceProvider {
         let layout = try BDMVLayout(bdmvURL: location.bdmvURL)
         var parsed: [BDMVPlaylistInfo] = []
         for (playlistID, fileURL) in layout.playlists.sorted(by: { $0.key < $1.key }) {
+            try Task.checkCancellation()
             // A damaged or foreign .mpls is left out of the catalog, not fatal to the disc.
             guard let info = try? Self.readPlaylist(fileURL, playlistID: playlistID, layout: layout) else { continue }
             parsed.append(info)
@@ -53,6 +54,7 @@ public struct FolderBDMVSourceProvider: BDMVSourceProvider {
         }
         var checked: Set<URL> = []
         for info in kept {
+            try Task.checkCancellation()
             guard let clip = info.playItems.first?.clipURL, checked.insert(clip).inserted else { continue }
             try verifyDecrypted(clip)
         }
@@ -117,6 +119,7 @@ extension BDMVSourceProvider {
         guard let first = timeline.segments.first else { throw PsychoFrameError.bdmvPlaylistNotFound(info.playlistID) }
         var checked: Set<URL> = []
         for segment in timeline.segments where checked.insert(segment.clipURL).inserted {
+            try Task.checkCancellation()
             try verifyDecrypted(segment.clipURL)
         }
         return (first.clipURL, InputFormatOptions(formatName: "mpegts", playItems: timeline))
@@ -216,8 +219,9 @@ struct BDMVBytes {
 
     var count: Int { bytes.count }
 
-    func require(_ offset: Int, _ length: Int) throws {
-        guard offset >= 0, length >= 0, offset + length <= bytes.count else {
+    func require(_ offset: Int, _ length: Int, before end: Int? = nil) throws {
+        let limit = min(end ?? count, count)
+        guard offset >= 0, length >= 0, offset <= limit, length <= limit - offset else {
             throw PsychoFrameError.bdmvReadFailed("\(name) ends early (needed \(length) bytes at offset \(offset)).")
         }
     }
@@ -264,6 +268,7 @@ struct MPLSParser {
     let marks: [Mark]
 
     static func parse(_ data: BDMVBytes) throws -> MPLSParser {
+        try data.require(0, 40)
         guard try data.ascii(0, 4) == "MPLS" else {
             throw PsychoFrameError.bdmvReadFailed("\(data.name) is not an MPLS playlist.")
         }
@@ -273,15 +278,22 @@ struct MPLSParser {
         }
         let listStart = Int(try data.u32(8))
         let markStart = Int(try data.u32(12))
+        guard listStart >= 40 else { throw PsychoFrameError.bdmvReadFailed("Invalid PlayList offset.") }
+        let listLength = Int(try data.u32(listStart))
+        try data.require(listStart + 4, listLength, before: markStart == 0 ? nil : markStart)
+        let listEnd = listStart + 4 + listLength
+        try data.require(listStart + 4, 6, before: listEnd)
         let itemCount = try data.u16(listStart + 6)
         var cursor = listStart + 10
         var items: [Item] = []
         var tracks: [BDMVTrackInfo] = []
         for index in 0..<itemCount {
+            try data.require(cursor, 2, before: listEnd)
             let length = try data.u16(cursor)
             let body = cursor + 2
             let end = body + length
-            try data.require(body, length)
+            try data.require(body, length, before: listEnd)
+            try data.require(body, 32, before: end)
             let clipID = try data.ascii(body, 5)
             let flags = try data.u16(body + 9)
             let isMultiAngle = flags & 0x0010 != 0
@@ -289,21 +301,26 @@ struct MPLSParser {
             var stcIDs = [try data.u8(body + 11)]
             let inTime = try data.u32(body + 12)
             let outTime = try data.u32(body + 16)
+            guard outTime >= inTime else { throw PsychoFrameError.bdmvReadFailed("PlayItem \(index) ends before its in time.") }
             // UO mask (8), random access (1), still mode (1), still time (2).
             var position = body + 32
             if isMultiAngle {
+                try data.require(position, 2, before: end)
                 let angles = try data.u8(position)
+                guard angles > 0 else { throw PsychoFrameError.bdmvReadFailed("Missing PlayItem angles.") }
                 position += 2
-                for _ in 1..<max(angles, 1) {
+                try data.require(position, (angles - 1) * 10, before: end)
+                for _ in 1..<angles {
                     clipIDs.append(try data.ascii(position, 5))
                     stcIDs.append(try data.u8(position + 9))
                     position += 10
                 }
             }
-            if index == 0, position + 2 <= end {
-                let stnLength = try data.u16(position)
-                tracks = try parseSTN(data, start: position + 2, end: min(position + 2 + stnLength, end))
-            }
+            try data.require(position, 2, before: end)
+            let stnLength = try data.u16(position)
+            try data.require(position + 2, stnLength, before: end)
+            let streams = try parseSTN(data, start: position + 2, end: position + 2 + stnLength)
+            if index == 0 { tracks = streams }
             items.append(Item(
                 clipIDs: clipIDs, stcIDs: stcIDs, inTime: inTime, outTime: outTime,
                 connectionCondition: flags & 0x000F, isMultiAngle: isMultiAngle
@@ -311,13 +328,19 @@ struct MPLSParser {
             cursor = end
         }
         var marks: [Mark] = []
-        if markStart > 0, markStart + 6 <= data.count {
+        if markStart > 0 {
+            let length = Int(try data.u32(markStart))
+            try data.require(markStart + 4, length)
+            let end = markStart + 4 + length
+            try data.require(markStart + 4, 2, before: end)
             let markCount = try data.u16(markStart + 4)
+            try data.require(markStart + 6, markCount * 14, before: end)
             for index in 0..<markCount {
                 let mark = markStart + 6 + index * 14
-                guard mark + 14 <= data.count else { break }
                 guard try data.u8(mark + 1) == 0x01 else { continue }
-                marks.append(Mark(playItem: try data.u16(mark + 2), time: try data.u32(mark + 4)))
+                let ref = try data.u16(mark + 2)
+                guard ref < itemCount else { continue }
+                marks.append(Mark(playItem: ref, time: try data.u32(mark + 4)))
             }
         }
         return MPLSParser(items: items, tracks: tracks, marks: marks)
@@ -325,25 +348,32 @@ struct MPLSParser {
 
     /// Primary video, primary audio, and PG plus text subtitle entries.
     private static func parseSTN(_ data: BDMVBytes, start: Int, end: Int) throws -> [BDMVTrackInfo] {
+        try data.require(start, 14, before: end)
         let counts = try (0..<8).map { try data.u8(start + 2 + $0) }
         var cursor = start + 14
         var tracks: [BDMVTrackInfo] = []
         for (kind, count) in [(BDMVTrackInfo.Kind.video, counts[0]), (.audio, counts[1]), (.subtitle, counts[2] + counts[6])] {
             for _ in 0..<count {
-                guard cursor + 2 <= end else { return tracks }
+                try data.require(cursor, 2, before: end)
                 let entryLength = try data.u8(cursor)
+                try data.require(cursor + 1, entryLength, before: end)
+                let entryEnd = cursor + 1 + entryLength
+                try data.require(cursor + 1, 1, before: entryEnd)
                 let entryType = try data.u8(cursor + 1)
                 let pidOffset = switch entryType {
                 case 2: 4
                 case 3, 4: 3
                 default: 2
                 }
+                try data.require(cursor + pidOffset, 2, before: entryEnd)
                 let pid = try data.u16(cursor + pidOffset)
-                cursor += 1 + entryLength
+                cursor = entryEnd
+                try data.require(cursor, 1, before: end)
                 let attributesLength = try data.u8(cursor)
                 let attributes = cursor + 1
+                try data.require(attributes, attributesLength, before: end)
                 cursor += 1 + attributesLength
-                guard attributesLength >= 1, cursor <= end else { return tracks }
+                try data.require(attributes, 1, before: cursor)
                 tracks.append(try track(kind: kind, pid: pid, data: data, attributes: attributes, length: attributesLength))
             }
         }
@@ -421,10 +451,11 @@ struct MPLSParser {
             total += duration
         }
         var starts: [(item: Int, time: Int64)] = []
+        var seen: Set<Int64> = []
         for mark in marks where mark.playItem < items.count {
             let item = items[mark.playItem]
             let time = offsets[mark.playItem] + max(0, Int64(mark.time) - Int64(item.inTime)) * 2
-            if time < max(total, 1), !starts.contains(where: { $0.time == time }) { starts.append((mark.playItem, time)) }
+            if time < max(total, 1), seen.insert(time).inserted { starts.append((mark.playItem, time)) }
         }
         starts.sort { $0.time < $1.time }
         if starts.isEmpty { starts = [(0, 0)] }
@@ -452,12 +483,16 @@ struct MPLSParser {
 /// `.clpi` SequenceInfo: the first STC sequence's presentation start time.
 enum CLPIParser {
     static func firstPresentationTime(_ data: BDMVBytes) -> Int64? {
-        guard (try? data.ascii(0, 4)) == "HDMV", let start = try? data.u32(8) else { return nil }
+        guard (try? data.ascii(0, 4)) == "HDMV", let start = try? data.u32(8), start >= 40,
+              let program = try? data.u32(12) else { return nil }
         let sequenceInfo = Int(start)
         // length (4), reserved (1), ATC count (1); per ATC: SPN start (4), STC count (1), offset (1);
         // per STC: PCR PID (2), SPN start (4), presentation start (4), presentation end (4).
-        guard let atcCount = try? data.u8(sequenceInfo + 5), atcCount > 0,
+        guard let length = try? data.u32(sequenceInfo), Int(length) <= data.count - sequenceInfo - 4, length >= 22,
+              program == 0 || sequenceInfo + 4 + Int(length) <= Int(program),
+              let atcCount = try? data.u8(sequenceInfo + 5), atcCount > 0,
               let stcCount = try? data.u8(sequenceInfo + 10), stcCount > 0,
+              8 + stcCount * 14 <= Int(length), (try? data.u8(sequenceInfo + 11)) == 0,
               let time = try? data.u32(sequenceInfo + 12 + 6) else { return nil }
         return Int64(time) * 2
     }

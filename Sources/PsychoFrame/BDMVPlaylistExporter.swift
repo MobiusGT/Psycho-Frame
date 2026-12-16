@@ -54,7 +54,7 @@ enum BDMVPlaylistExporter {
             chapters = playlist.chapters
         }
         let target = try provider.openTarget(playlist: playlist, angle: angle)
-        let start = chapters.first?.startTime.rawPTS ?? 0
+        let start = chapterRange == nil ? 0 : chapters.first?.startTime.rawPTS ?? 0
         let end = chapters.last.map { $0.startTime.rawPTS + $0.duration.rawPTS } ?? playlist.duration.rawPTS
 
         let folder = destinationURL.deletingLastPathComponent()
@@ -99,13 +99,55 @@ enum BDMVPlaylistExporter {
         let lane: Lane
     }
 
-    private struct Remuxer: ~Copyable {
+    /// A PCS owns the timestamp. Continuations can lack timestamps and a packet can contain several sets.
+    struct PGSAssembler {
+        struct DisplaySet {
+            var bytes: [UInt8] = []
+            let pts: Int64
+            let dts: Int64
+        }
+
+        private var pending: DisplaySet?
+        private var item: Int64?
+
+        mutating func append(_ bytes: [UInt8], pts: Int64?, dts: Int64, position: Int64) throws -> [DisplaySet] {
+            if position >= 0 {
+                let next = position >> 40
+                if let item, item != next { pending = nil }
+                item = next
+            }
+            var complete: [DisplaySet] = []
+            var offset = 0
+            while offset < bytes.count {
+                guard bytes.count - offset >= 3 else { throw ClipExportError.exportFailed("Truncated PGS header") }
+                let type = bytes[offset]
+                let length = Int(bytes[offset + 1]) << 8 | Int(bytes[offset + 2])
+                let end = offset + 3 + length
+                guard end <= bytes.count, type != 0x80 || length == 0 else {
+                    throw ClipExportError.exportFailed("Invalid PGS segment length")
+                }
+                if type == 0x16 { pending = pts.map { DisplaySet(pts: $0, dts: dts) } }
+                guard (pending?.bytes.count ?? 0) <= Int(Int32.max) - (end - offset) else {
+                    throw ClipExportError.exportFailed("PGS display set too large")
+                }
+                pending?.bytes.append(contentsOf: bytes[offset..<end])
+                if type == 0x80, let set = pending {
+                    complete.append(set)
+                    pending = nil
+                }
+                offset = end
+            }
+            return complete
+        }
+    }
+
+    struct Remuxer: ~Copyable {
         let reader: ReelEngine.MediaSource
         let path: String
         let output: UnsafeMutablePointer<AVFormatContext>
         private var outputs: [Int: Output] = [:]
         private var lastDTS: [Int: Int64] = [:]
-        private var displaySets: [Int: (bytes: [UInt8], pts: Int64, dts: Int64)] = [:]
+        private var displaySets: [Int: PGSAssembler] = [:]
         private var anchor: Int64 = 0
         private let packet: UnsafeMutablePointer<AVPacket>?
 
@@ -140,15 +182,17 @@ enum BDMVPlaylistExporter {
             output.pointee.flags &= ~AVFMT_FLAG_AUTO_BSF
 
             let pending = try lead(start: start)
-            defer { for item in pending { var owned: UnsafeMutablePointer<AVPacket>? = item; av_packet_free(&owned) } }
-            try attachChapters(chapters)
+            try attachChapters(chapters, start: start)
             try FFmpegError.check(avio_open(&output.pointee.pb, path, AVIO_FLAG_WRITE), "open Blu-ray export file")
             try FFmpegError.check(avformat_write_header(output, nil), "write Blu-ray export header")
 
             let span = Double(max(1, end - anchor))
             var lastProgress = 0.0
             for item in pending {
-                try handle(item, primary: primary, end: end, finalEnd: finalEnd)
+                try Task.checkCancellation()
+                try FFmpegError.check(item.reference(into: packet), "reference Blu-ray packet")
+                defer { av_packet_unref(packet) }
+                try handle(packet, primary: primary, end: end, finalEnd: finalEnd)
             }
             while true {
                 try Task.checkCancellation()
@@ -171,17 +215,14 @@ enum BDMVPlaylistExporter {
                 }
                 try handle(packet, primary: primary, end: end, finalEnd: finalEnd)
             }
-            for (index, set) in displaySets where !set.bytes.isEmpty {
-                try write(bytes: set.bytes, from: nil, source: index, pts: set.pts, dts: set.dts)
-            }
-            displaySets.removeAll()
             try FFmpegError.check(av_write_trailer(output), "finish Blu-ray export")
-            avio_closep(&output.pointee.pb)
+            try FFmpegError.check(avio_closep(&output.pointee.pb), "close Blu-ray export")
         }
 
         private mutating func addStreams() throws {
             for index in 0..<reader.streamCount {
-                guard let source = reader.stream(index), let parameters = source.pointee.codecpar else { continue }
+                guard let source = reader.stream(index), reader.mapsPlayItemStream(source),
+                      let parameters = source.pointee.codecpar else { continue }
                 let type = parameters.pointee.codec_type
                 let codec = parameters.pointee.codec_id
                 guard codec != AV_CODEC_ID_NONE else { continue }
@@ -223,45 +264,37 @@ enum BDMVPlaylistExporter {
 
         /// Reads to the last video keyframe at or before `start` (or the first one after it) and
         /// makes it time zero. Returns the packets read; those before the keyframe are dropped later.
-        private mutating func lead(start: Int64) throws -> [UnsafeMutablePointer<AVPacket>] {
-            var pending: [UnsafeMutablePointer<AVPacket>] = []
+        private mutating func lead(start: Int64) throws -> [Packet] {
             anchor = start
-            guard let video = reader.videoStreamIndex, let packet else { return pending }
+            guard let video = reader.videoStreamIndex else { return [] }
+            // Keep the owning Packet wrappers so a read failure or cancellation releases every reference.
+            var pending: [Packet] = []
             var anchored = false
-            // Keeps the packet; true once no later keyframe can still start at or before `start`.
-            func take(_ source: UnsafeMutablePointer<AVPacket>) -> Bool {
-                let isVideo = Int(source.pointee.stream_index) == video
-                let stamp = Self.stamp(source, reader: reader)
-                let decoded = source.pointee.dts != reel_av_nopts()
-                    ? av_rescale_q(source.pointee.dts, reader.stream(video)?.pointee.time_base ?? BDMVPlaylistExporter.ticks, BDMVPlaylistExporter.ticks)
-                    : stamp
-                var done = false
-                if isVideo, source.pointee.flags & AV_PKT_FLAG_KEY != 0, let stamp, stamp <= start || !anchored {
+            func take(_ source: Packet) -> Bool {
+                pending.append(source)
+                guard source.streamIndex == video,
+                      let stamp = source.time?.value(timeBaseNum: 1, timeBaseDen: 90_000) else { return false }
+                if source.isKeyframe, stamp <= start || !anchored {
                     anchor = stamp
                     anchored = true
-                    done = stamp > start
-                } else if anchored, isVideo, let decoded, decoded > start {
-                    done = true
+                    return stamp >= start
                 }
-                if let copy = av_packet_alloc() {
-                    av_packet_move_ref(copy, source)
-                    pending.append(copy)
-                }
-                return done
+                let decoded = source.dts?.value(timeBaseNum: 1, timeBaseDen: 90_000) ?? stamp
+                return anchored && decoded > start
             }
             if start > 0 {
                 let buffered = try reader.seekVerified(toKeyframe: MediaTime(value: start, timeBaseNum: 1, timeBaseDen: 90_000))
-                for item in buffered where item.reference(into: packet) >= 0 {
-                    if take(packet) { return pending }
+                for item in buffered {
+                    if take(item) { return pending }
                 }
             }
             while true {
                 try Task.checkCancellation()
-                let status = try reader.readFrame(into: packet)
-                if status == reel_averror_eof() { return pending }
-                if status == reel_averror_eagain() { continue }
-                try FFmpegError.check(status, "read Blu-ray packet")
-                if take(packet) { return pending }
+                guard let item = try reader.readPacket() else {
+                    guard anchored else { throw ClipExportError.exportFailed("No Blu-ray video keyframe") }
+                    return pending
+                }
+                if take(item) { return pending }
             }
         }
 
@@ -269,32 +302,29 @@ enum BDMVPlaylistExporter {
         @discardableResult
         private mutating func handle(_ packet: UnsafeMutablePointer<AVPacket>, primary: Int, end: Int64, finalEnd: Bool) throws -> Bool {
             let index = Int(packet.pointee.stream_index)
-            guard let route = outputs[index], let stamp = Self.stamp(packet, reader: reader), stamp >= anchor else { return false }
-            if !finalEnd, index != primary, stamp >= end { return false }
-            let nopts = reel_av_nopts()
+            guard let route = outputs[index] else { return false }
+            let stamp = Self.stamp(packet, reader: reader)
+            let inRange = stamp.map { $0 >= anchor && (finalEnd || index == primary || $0 < end) } ?? false
             switch route.lane {
             case .copy:
+                guard inRange else { return false }
                 try write(packet, source: index)
             case .lpcm(let width):
+                guard inRange else { return false }
                 guard let channels = reader.stream(index)?.pointee.codecpar.pointee.ch_layout.nb_channels,
-                      let bytes = Self.repackLPCM(packet, bytesPerSample: width, channels: Int(channels)) else { return false }
+                      let bytes = Self.repackLPCM(packet, bytesPerSample: width, channels: Int(channels)) else {
+                    throw ClipExportError.exportFailed("Invalid Blu-ray LPCM packet")
+                }
                 try write(bytes: bytes, from: packet, source: index, pts: packet.pointee.pts, dts: packet.pointee.dts)
             case .pgs:
                 let bytes = Array(UnsafeBufferPointer(start: packet.pointee.data, count: Int(packet.pointee.size)))
-                guard let first = bytes.first else { return false }
-                if first == 0x16, let open = displaySets[index], !open.bytes.isEmpty {
-                    try write(bytes: open.bytes, from: nil, source: index, pts: open.pts, dts: open.dts)
-                    displaySets[index] = nil
-                }
-                var set = displaySets[index] ?? (
-                    bytes: [], pts: packet.pointee.pts, dts: packet.pointee.dts != nopts ? packet.pointee.dts : packet.pointee.pts
+                let pts = packet.pointee.pts == reel_av_nopts() ? packet.pointee.dts : packet.pointee.pts
+                let dts = packet.pointee.dts == reel_av_nopts() ? pts : packet.pointee.dts
+                let sets = try displaySets[index, default: PGSAssembler()].append(
+                    bytes, pts: inRange ? pts : nil, dts: dts, position: packet.pointee.pos
                 )
-                set.bytes += bytes
-                if Self.endsDisplaySet(bytes) {
+                for set in sets {
                     try write(bytes: set.bytes, from: nil, source: index, pts: set.pts, dts: set.dts)
-                    displaySets[index] = nil
-                } else {
-                    displaySets[index] = set
                 }
             }
             return true
@@ -306,7 +336,7 @@ enum BDMVPlaylistExporter {
             guard let made, av_new_packet(made, Int32(bytes.count)) >= 0 else {
                 throw ClipExportError.exportFailed("Packet allocation failed")
             }
-            if let source { av_packet_copy_props(made, source) }
+            if let source { try FFmpegError.check(av_packet_copy_props(made, source), "copy Blu-ray packet properties") }
             bytes.withUnsafeBufferPointer { buffer in
                 if let base = buffer.baseAddress { made.pointee.data.update(from: base, count: bytes.count) }
             }
@@ -338,7 +368,7 @@ enum BDMVPlaylistExporter {
             try FFmpegError.check(av_interleaved_write_frame(output, packet), "write Blu-ray stream copy")
         }
 
-        private func attachChapters(_ chapters: [BDMVChapterInfo]) throws {
+        private func attachChapters(_ chapters: [BDMVChapterInfo], start: Int64) throws {
             guard !chapters.isEmpty,
                   let storage = av_calloc(chapters.count, MemoryLayout<UnsafeMutablePointer<AVChapter>?>.size) else { return }
             let list = storage.assumingMemoryBound(to: UnsafeMutablePointer<AVChapter>?.self)
@@ -349,7 +379,7 @@ enum BDMVPlaylistExporter {
                     throw FFmpegError(code: reel_averror(ENOMEM), operation: "allocate Blu-ray export chapter")
                 }
                 let item = memory.assumingMemoryBound(to: AVChapter.self)
-                let begin = index == 0 ? 0 : max(0, chapter.startTime.rawPTS - anchor)
+                let begin = index == 0 && start > 0 ? 0 : max(0, chapter.startTime.rawPTS - anchor)
                 item.pointee.id = Int64(index + 1)
                 item.pointee.time_base = BDMVPlaylistExporter.ticks
                 item.pointee.start = begin
@@ -367,19 +397,12 @@ enum BDMVPlaylistExporter {
             return av_rescale_q(value, stream.pointee.time_base, BDMVPlaylistExporter.ticks)
         }
 
-        static func endsDisplaySet(_ bytes: [UInt8]) -> Bool {
-            var offset = 0
-            while offset + 3 <= bytes.count {
-                if bytes[offset] == 0x80 { return true }
-                offset += 3 + (Int(bytes[offset + 1]) << 8 | Int(bytes[offset + 2]))
-            }
-            return false
-        }
-
         /// Blu-ray LPCM to interleaved big-endian PCM in FFmpeg channel order, from the packet header.
         static func repackLPCM(_ packet: UnsafePointer<AVPacket>, bytesPerSample width: Int, channels: Int) -> [UInt8]? {
             let size = Int(packet.pointee.size)
-            guard size > 4, let data = packet.pointee.data else { return nil }
+            guard size > 4, let data = packet.pointee.data, width == 2 || width == 3 else { return nil }
+            let depth = data[3] >> 6
+            guard depth != 0, (depth == 1 ? 2 : 3) == width else { return nil }
             let assignment = Int(data[2] >> 4)
             let counts = [0, 1, 0, 2, 3, 3, 4, 4, 5, 6, 7, 8]
             guard assignment < counts.count, counts[assignment] == channels, channels > 0 else { return nil }
@@ -391,6 +414,7 @@ enum BDMVPlaylistExporter {
             }
             let stored = (channels + 1) & ~1
             let frame = stored * width
+            guard (size - 4).isMultiple(of: frame) else { return nil }
             let frames = (size - 4) / frame
             var result = [UInt8](repeating: 0, count: frames * channels * width)
             for index in 0..<frames {

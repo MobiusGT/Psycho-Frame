@@ -53,11 +53,15 @@ enum BDMVFolderResolver {
     /// A selection for the requested `.mpls`, or the main playlist of the disc.
     static func selection(_ location: BDMVLocation) throws -> ResolvedMediaSelection {
         let provider = BDMVProviderRegistry.provider
-        let catalog = try provider.catalog(at: location.bdmvURL)
+        var catalog = try provider.catalog(at: location.bdmvURL)
         let playlistID: Int
         if let requested = location.playlistID {
             // A stub or duplicate left out of the catalog still opens when named directly.
-            if catalog.playlist(requested) == nil { _ = try provider.playlist(at: location.bdmvURL, playlistID: requested) }
+            if catalog.playlist(requested) == nil {
+                let selected = try provider.playlist(at: location.bdmvURL, playlistID: requested)
+                catalog = BDMVCatalog(rootURL: catalog.rootURL, bdmvURL: catalog.bdmvURL,
+                                      playlists: (catalog.playlists + [selected]).sorted { $0.playlistID < $1.playlistID })
+            }
             playlistID = requested
         } else if let main = catalog.mainPlaylist {
             playlistID = main.playlistID

@@ -19,30 +19,22 @@
   <img src="https://img.shields.io/badge/license-GPL--3.0--or--later%20%2F%20MIT-green" alt="License">
 </p>
 
-Psycho Frame is an embeddable Swift Package designed to drop directly into native macOS apps that want full control over their own UI. Forked from [sdusteric/reel](https://github.com/sdusteric/reel), it renders only video and subtitles with zero built-in chrome, system media hijacking, or Picture-in-Picture hooks, while letting host apps opt into frame-accurate inspection, live subtitle authoring, and physical-media tools with zero overhead when unused.
-
----
+Psycho Frame is an embeddable Swift package for macOS. It renders video and subtitles while your app owns the controls, menus, and window. System media controls and Picture-in-Picture stay off by default.
 
 ## Capabilities
 
-- **Chromeless Embedding & Isolation:** Mount `PsychoFrameViewport` in SwiftUI or AppKit with pixel-aligned `videoContentRect` reporting and a leaf-observable `PlaybackClock` that keeps 60 Hz ticks out of parent view redraws. Each `PsychoFrameController` runs fully isolated with zero writes to disk caches.
-- **Hardware & Raw Software Video Pipeline:** Decode via VideoToolbox or switch to `.forceSoftwareRaw` to preserve interlaced fields and telecine cadence (`repeatPict`, `fieldOrder`, `pictureType`). Tap zero-copy, `IOSurface`-backed Metal YCbCr frames (`TappedVideoFrame`), toggle GPU deinterlacing (`DeinterlaceMode`), override colorimetry live, and step through a RAM-capped GOP ring buffer targeting `<5 ms` cached steps.
-- **Exact Geometry & High-Bitrate Playback:** Supports `mpv`-parity Matroska `PixelCrop*` display geometry without stretching, `.rawCoded` vs. `.containerCrop`, `.displayDAR` vs. `.storagePAR`, `.nearest` vs. `.linear` scaling, zoom/pan transforms, and single-context opens with 256 KiB coalescing I/O for near-instant playback of large remuxes over SMB shares.
-- **HDR Output Control (v0.2.0):** HDR10 and HLG video keeps native EDR headroom by default. Set `hdrOutputEnabled = false` to tone-map it into SDR live, while playing or paused, without clipping highlights. Subtitles stay anchored to SDR reference white, SDR sources are unaffected, and hardware decode, `.forceSoftwareRaw` and `ColorOverride` work the same in both modes.
-- **Isolated Subtitles & Live `libass`:** Per-instance `libass` with dual-slot in-memory script hot reload, header-only MKV font extraction plus custom font registration, rendered bounding boxes for safe-area and collision overlays, and BT.2408 SDR reference white anchoring over HDR10/HLG video. Defaults to `embeddedSubtitlePolicy = .off` so host apps remain in explicit API control (`.respectDefaultFlags` and `.forcedOnly` available). Supports ASS/SSA, SRT, WebVTT, MP4 `mov_text`, Blu-ray PGS, and DVD VobSub.
-- **Broad Codec & Disc Support:** Ships with FFmpeg 9.1, `dav1d`, `libass`, archival/intermediate decoders (`ffv1`, `utvideo`, `prores`, `vc1`), and full PCM/LPCM audio (16/24/32-bit, stereo through 7.1). The GPL build adds `VIDEO_TS` folders, UDF `.iso` disc images, paired `.BUP`/`.IFO`/`.VOB` selection, multi-pack VobSub SPU reassembly, and lossless Matroska stream-copy title export (plus optional user-installed `libdvdcss` path configuration).
-- **Blu-ray `BDMV` Playlists (v0.2.0):** Decrypted `BDMV` folders, disc roots, and single `.mpls` playlists play as one seamless timeline across PlayItems, with angle selection and seeks, frame steps, and packet indexing across clip boundaries. Playlists export losslessly to `.mkv` with chapters, every audio stream, PGS subtitles, and LPCM rewrapped as PCM. Works in both build flavors.
-- **Off-Clock Tools & Multi-Player Sync:** Stateless async utilities in `PsychoFrameTools` for probing, zero-decode presentation-ordered packet indexing (VFR-aware), per-track waveform peak extraction, keyframe thumbnail strips, subtitled frame captures, lossless clip export, and DVD cataloging/export. Also supports A-B looping with pre-roll, frame-step audio bursts, offset external audio attachment, and PTS-driven leader/follower comparison sync.
-
-## Preview (Verification Harness)
-
-The screenshots below show the standalone verification harness exercising `PsychoFrameViewport` inside a host window:
-
-![Dark harness with a subtitled sunset, safe areas and the picture inspector](assets/screenshots/harness-main-dark.png)
-*Subtitle bounding-box verification against action and title safe areas.*
-
-![Dark harness showing a magnified synthetic frame and raw software decoder settings](assets/screenshots/harness-inspect-dark.png)
-*Magnified storage-pixel inspection at 2x zoom with nearest-neighbor scaling and raw software decode.*
+- **Playback and geometry**<br>
+  Embed `PsychoFrameViewport` in SwiftUI or AppKit. Read `PlaybackClock` in a leaf view. Control crop, aspect ratio, scaling, zoom, and pan.
+- **Frame inspection**<br>
+  Use VideoToolbox or raw software decode, inspect interlaced fields, step through a memory-capped frame buffer, and bind zero-copy YCbCr planes to Metal.
+- **Subtitles**<br>
+  Select embedded tracks, hot-reload two live ASS scripts, register fonts, and measure rendered bounds. Subtitles use SDR reference white over HDR video.
+- **Timeline tools**<br>
+  Index packets, capture frames off the playback clock, extract audio peaks, loop ranges, sync players, and export clips without re-encoding.
+- **Disc inspection**<br>
+  The GPL build supports DVD folders, images, and lossless title export. Both builds support decrypted Blu-ray folders and multi-clip `.mpls` playback and Matroska export starting in **v0.2.0**.
+- **HDR output (v0.2.0)**<br>
+  HDR10 and HLG use EDR by default. Set `hdrOutputEnabled = false` to tone-map to SDR while playing or paused.
 
 ## Requirements
 
@@ -99,21 +91,37 @@ scripts/package-xcframework.sh
 
 Set `PSYCHOFRAME_FLAVOR=lgpl` before running both scripts to build the LGPL bundle without DVD-Video support.
 
-## Verification Harness
+## Standalone test harness (`PsychoFrameHarness.app`)
 
-With the local XCFramework built, package the standalone harness as an ad-hoc signed app (excluded from the library manifest and intended for testing and inspection only):
+This repository includes a standalone macOS utility for testing and inspecting Psycho Frame. It is not a general-purpose media player. **Releases ship the SwiftPM library only. No prebuilt harness or `.dmg` is published.**
+
+With the [local XCFramework](#local-checkout-development-on-main) in place, build and launch the app from the repository root.
 
 ```sh
-scripts/package-harness-app.sh            # release build into build/PsychoFrameHarness.app
-scripts/package-harness-app.sh --debug    # faster debug build, same bundle path
-harness=build/PsychoFrameHarness.app/Contents/MacOS/PsychoFrameHarness
-
-"$harness" --self-test                    # Headless synthetic verification suite
-"$harness" --smoke-test "$MEDIA"          # Headless check against a file, DVD or Blu-ray source
-"$harness" --snapshot "$DIR"              # Offscreen PNGs of each inspector tab
+scripts/package-harness-app.sh
+open build/PsychoFrameHarness.app
 ```
 
-Open `build/PsychoFrameHarness.app` from Finder for the interactive inspection window; it accepts media, `VIDEO_TS`, `BDMV` and subtitle drops. `swift build --package-path Examples/PsychoFrameHarness` builds the same executable without the bundle. `--self-test` runs silently and requires the GPL build, Metal, `ffmpeg` (with `libx264`), and `mkvpropedit` on `PATH`. See [Examples/PsychoFrameHarness/README.md](Examples/PsychoFrameHarness/README.md) for details.
+For silent, headless checks, run the bundled executable directly.
+
+```sh
+harness=build/PsychoFrameHarness.app/Contents/MacOS/PsychoFrameHarness
+"$harness" --self-test
+"$harness" --smoke-test "/path/to/media.mkv"
+```
+
+The self-test needs the GPL build, Metal, `ffmpeg` with `libx264`, and `mkvpropedit`. See the [harness guide](Examples/PsychoFrameHarness/README.md) for disc inputs, debug builds, and offscreen snapshots.
+
+<details>
+<summary>Harness screenshots</summary>
+
+![Dark harness with a subtitled sunset, safe areas and the picture inspector](assets/screenshots/harness-main-dark.png)
+*Subtitle bounding-box verification against action and title safe areas.*
+
+![Dark harness showing a magnified synthetic frame and raw software decoder settings](assets/screenshots/harness-inspect-dark.png)
+*Magnified storage-pixel inspection at 2x zoom with nearest-neighbor scaling and raw software decode.*
+
+</details>
 
 ## Documentation
 

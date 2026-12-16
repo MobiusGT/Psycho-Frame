@@ -90,6 +90,8 @@ enum PlayerShortcut: CaseIterable {
 
     @MainActor
     func perform(on session: Session) {
+        guard !session.testing, session.capture == nil, session.error == nil,
+              !needsMedia || (session.loaded && !session.loading && !session.busy && !session.mock) else { return }
         switch self {
         case .playPause: session.togglePlayPause()
         case .stepBackward: session.stepFrames(-1)
@@ -139,6 +141,10 @@ enum PlayerShortcut: CaseIterable {
 final class KeyRouter {
     private var monitor: Any?
 
+    isolated deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+    }
+
     func install(for session: Session) {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak session] event in
@@ -164,7 +170,6 @@ final class KeyRouter {
             editor.keyDown(with: event)
             return nil
         }
-        guard !shortcut.needsMedia || session.loaded else { return nil }
         shortcut.perform(on: session)
         return nil
     }

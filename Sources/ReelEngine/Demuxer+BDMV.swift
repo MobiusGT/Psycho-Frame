@@ -72,6 +72,11 @@ extension MediaSource {
 
     /// True when this source reads a Blu-ray playlist clip by clip.
     package var readsPlayItems: Bool { playItems != nil }
+
+    /// Shared PIDs (TrueHD and its AC-3 core) have only one packet destination.
+    package func mapsPlayItemStream(_ stream: UnsafePointer<AVStream>) -> Bool {
+        playItems?.streamByPID[stream.pointee.id] == Int(stream.pointee.index)
+    }
 }
 
 extension Packet {
@@ -96,7 +101,7 @@ final class PlayItemSplicer {
     private let primary: UnsafeMutablePointer<AVFormatContext>
     private let interrupt: ReadInterrupt?
     private let mountedShare: Bool
-    private let streamByPID: [Int32: Int]
+    fileprivate let streamByPID: [Int32: Int]
     private let videoIndex: Int?
     private let audioIndices: Set<Int>
 
@@ -120,7 +125,9 @@ final class PlayItemSplicer {
         var audio: Set<Int> = []
         for index in 0..<Int(primary.pointee.nb_streams) {
             guard let stream = primary.pointee.streams[index] else { continue }
-            byPID[stream.pointee.id] = byPID[stream.pointee.id] ?? index
+            if byPID[stream.pointee.id] == nil || stream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_TRUEHD {
+                byPID[stream.pointee.id] = index
+            }
             switch stream.pointee.codecpar.pointee.codec_type {
             case AVMEDIA_TYPE_VIDEO where (stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC) == 0:
                 video = video ?? index
@@ -158,6 +165,7 @@ final class PlayItemSplicer {
     /// `AVERROR_EOF` after the last PlayItem, or a read error.
     func read(into packet: UnsafeMutablePointer<AVPacket>) throws -> Int32 {
         while true {
+            if interrupt?.shouldInterrupt() == true { return FFmpegError.exitCode }
             if finished { return reel_averror_eof() }
             if !ready.isEmpty {
                 var next: UnsafeMutablePointer<AVPacket>? = ready.removeFirst()
@@ -180,7 +188,7 @@ final class PlayItemSplicer {
                 guard try advance() else { return reel_averror_eof() }
                 continue
             }
-            switch admit(packet, from: context) {
+            switch try admit(packet, from: context) {
             case .keep:
                 return 0
             case .skip:
@@ -201,7 +209,7 @@ final class PlayItemSplicer {
         let index = timeline.segmentIndex(at: time)
         guard index < timeline.segments.count else { return }
         let segment = timeline.segments[index]
-        let raw = min(max(time - timeline.offsets[index] + segment.inTime, segment.inTime), segment.outTime)
+        let raw = segment.inTime + min(max(time, 0) - timeline.offsets[index], segment.duration)
         try enter(index, at: raw)
     }
 
@@ -214,11 +222,14 @@ final class PlayItemSplicer {
 
     private enum Admission { case keep, skip, itemEnded }
 
-    private func admit(_ packet: UnsafeMutablePointer<AVPacket>, from context: UnsafeMutablePointer<AVFormatContext>) -> Admission {
+    private func admit(_ packet: UnsafeMutablePointer<AVPacket>, from context: UnsafeMutablePointer<AVFormatContext>) throws -> Admission {
         let inner = Int(packet.pointee.stream_index)
-        guard inner < Int(context.pointee.nb_streams), let stream = context.pointee.streams[inner],
+        guard inner >= 0, inner < Int(context.pointee.nb_streams), let stream = context.pointee.streams[inner],
               let target = streamByPID[stream.pointee.id],
               let targetStream = primary.pointee.streams[target] else { return .skip }
+        // FFmpeg can expose an AC-3 core on the TrueHD PID. Never feed it to the TrueHD decoder.
+        if stream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_AC3,
+           targetStream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_TRUEHD { return .skip }
         let segment = timeline.segments[item]
         let timeBase = stream.pointee.time_base
         let start = av_rescale_q(segment.inTime, Self.ticks, timeBase)
@@ -243,7 +254,7 @@ final class PlayItemSplicer {
                 return .skip
             }
             retime(packet, stream: stream, to: target, targetStream: targetStream)
-            guard let copy = av_packet_alloc() else { return .skip }
+            guard let copy = av_packet_alloc() else { throw FFmpegError(code: reel_averror(ENOMEM), operation: "hold Blu-ray packet") }
             av_packet_move_ref(copy, packet)
             held.append(copy)
             if stamp != nopts, stamp >= start {
@@ -285,18 +296,20 @@ final class PlayItemSplicer {
         let next = item + 1
         guard next < timeline.segments.count else {
             discardQueued()
+            closeContext()
             finished = true
             return false
         }
-        try enter(next, at: timeline.segments[next].inTime)
+        try enter(next, at: timeline.segments[next].inTime, advancing: true)
         return true
     }
 
     /// Opens (or reuses) the clip of PlayItem `index` and seeks it to `raw`, clip time. Entering
     /// at the in time seeks `leadIn` earlier so the GOP holding the first frame is read whole.
-    private func enter(_ index: Int, at raw: Int64) throws {
+    private func enter(_ index: Int, at raw: Int64, advancing: Bool = false) throws {
+        if interrupt?.shouldInterrupt() == true { throw FFmpegError(code: FFmpegError.exitCode, operation: "enter PlayItem") }
         discardQueued()
-        lastAudioDTS.removeAll()
+        if !advancing { lastAudioDTS.removeAll() }
         awaitingStart = true
         finished = false
         let segment = timeline.segments[index]
@@ -305,10 +318,10 @@ final class PlayItemSplicer {
         item = index
         let target = raw <= segment.inTime ? raw - Self.leadIn : raw
         if fresh, let clipStart = segment.clipStartTime, target <= clipStart { return }
-        seekContext(to: target)
+        try seekContext(to: target)
     }
 
-    private func seekContext(to target: Int64) {
+    private func seekContext(to target: Int64) throws {
         guard let context else { return }
         var streamIndex: Int32 = -1
         for index in 0..<Int(context.pointee.nb_streams) {
@@ -324,7 +337,7 @@ final class PlayItemSplicer {
         }
         if avformat_seek_file(context, streamIndex, Int64.min, timestamp, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 { return }
         if av_seek_frame(context, streamIndex, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 { return }
-        _ = avformat_seek_file(context, -1, Int64.min, 0, 0, AVSEEK_FLAG_BYTE)
+        try FFmpegError.check(avformat_seek_file(context, -1, Int64.min, 0, 0, AVSEEK_FLAG_BYTE), "rewind Blu-ray clip")
     }
 
     private func open(_ url: URL) throws {

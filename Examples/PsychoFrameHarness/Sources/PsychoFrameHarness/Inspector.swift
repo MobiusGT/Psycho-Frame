@@ -398,7 +398,7 @@ private struct BDMVBrowser: View {
         Form {
             Section("Disc") {
                 LabeledContent("Volume", value: catalog?.rootURL.lastPathComponent ?? "Untitled")
-                LabeledContent("Playlists", value: "\(catalog?.playlists.count ?? 0) after stub and duplicate filtering")
+                LabeledContent("Playlists", value: "\(choices.count) available")
             }
             Section("Playlist") {
                 Picker("Playlist", selection: Binding(get: { playlist.playlistID }, set: { session.selectPlaylist($0) })) {
