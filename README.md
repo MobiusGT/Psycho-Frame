@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.1.0-blue" alt="Release v0.1.0">
+  <img src="https://img.shields.io/badge/release-v0.2.0-blue" alt="Release v0.2.0">
   <img src="https://img.shields.io/badge/macOS-27%2B%20(arm64)-black" alt="macOS 27+ Apple Silicon">
   <img src="https://img.shields.io/badge/Swift-6.4%2B%20(Swift%206%20mode)-orange" alt="Swift 6.4+">
   <img src="https://img.shields.io/badge/license-GPL--3.0--or--later%20%2F%20MIT-green" alt="License">
@@ -32,8 +32,8 @@ Psycho Frame is an embeddable Swift package for macOS. It renders video and subt
 - **Timeline tools**<br>
   Index packets, capture frames off the playback clock, extract audio peaks, loop ranges, sync players, and export clips without re-encoding.
 - **Disc inspection**<br>
-  The GPL build supports DVD folders, images, and lossless title export. Both builds support decrypted Blu-ray folders and multi-clip `.mpls` playback and Matroska export starting in **v0.2.0**.
-- **HDR output (v0.2.0)**<br>
+  The GPL build supports DVD folders, images, and lossless title export. Both builds support decrypted Blu-ray folders and multi-clip `.mpls` playback and Matroska export.
+- **HDR output**<br>
   HDR10 and HLG use EDR by default. Set `hdrOutputEnabled = false` to tone-map to SDR while playing or paused.
 
 ## Requirements
@@ -47,13 +47,13 @@ Add Psycho Frame to your host app's `Package.swift`. Release tags pin a prebuilt
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.1.0")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.2.0")
 
 // Target dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")
 ```
 
-`v0.1.0` is the current release. Features marked v0.2.0 are on `main` and ship with the next tag. To try them earlier, add a local `main` checkout with its XCFramework built (see below) as a path dependency.
+`v0.2.0` is the current release. It pins the GPL `XCFramework` published on the `deps-0.1.0` release.
 
 ### Minimal SwiftUI Embed
 
@@ -144,4 +144,4 @@ Psycho Frame builds on Eric Lee's [Reel](https://github.com/sdusteric/reel). Bun
 
 ## License
 
-The Psycho Frame Swift source code is licensed under the [MIT license](LICENSE). The default static dependency bundle distributed with `v0.1.0` is **GPL-3.0-or-later** (enabling `libdvdread` and `libdvdnav`). An optional **LGPL-2.1-or-later** build omits DVD-Video support (Blu-ray `BDMV` playback stays available). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full third-party license terms and notices.
+The Psycho Frame Swift source code is licensed under the [MIT license](LICENSE). The default static dependency bundle that release tags pin (`deps-0.1.0` for `v0.2.0`) is **GPL-3.0-or-later** (enabling `libdvdread` and `libdvdnav`). An optional **LGPL-2.1-or-later** build omits DVD-Video support (Blu-ray `BDMV` playback stays available). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full third-party license terms and notices.

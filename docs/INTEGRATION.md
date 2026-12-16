@@ -2,11 +2,11 @@
 
 ## Quick start
 
-Use Swift 6.4+ in Swift 6 mode on macOS 27+ (Apple Silicon). Once the v0.1.0 tag is published, add these entries to the host's SwiftPM manifest. For a local checkout, follow the [installation notes](../README.md).
+Use Swift 6.4+ in Swift 6 mode on macOS 27+ (Apple Silicon). Add these entries to the host's SwiftPM manifest. For a local checkout, follow the [installation notes](../README.md).
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.1.0")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.2.0")
 
 // Host target dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")

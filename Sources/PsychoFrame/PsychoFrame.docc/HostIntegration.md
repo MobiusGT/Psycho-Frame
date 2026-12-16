@@ -16,7 +16,7 @@ dependency and the `PsychoFrame` product to the host target:
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.1.0")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.2.0")
 
 // Target dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")
