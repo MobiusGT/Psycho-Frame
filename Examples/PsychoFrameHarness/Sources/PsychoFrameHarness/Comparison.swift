@@ -63,12 +63,14 @@ final class ComparisonState {
                 }
                 self.url = file
                 self.follower = other
+                other.hdrOutputEnabled = leader.hdrOutputEnabled
                 self.offset = .none
                 self.alignment = ""
                 leader.attachFollower(other)
             } catch {
+                let detached = self.follower === other
                 self.detach(from: leader)
-                await other.teardown()
+                if !detached { await other.teardown() }
                 throw error
             }
         }
@@ -123,7 +125,7 @@ struct ComparisonControls: View {
                         guard state.url == url else { throw CancellationError() }
                         state.offset = .piecewise(result)
                         await session.player.updateComparisonOffset(state.offset)
-                        state.alignment = String(format: "%d frames · confidence %.2f", result.globalFrameOffset, result.confidence)
+                        state.alignment = Self.summarizeAlignment(result)
                         return state.alignment
                     }
                 }.disabled(session.jobs.running).hoverHelp(.align)
@@ -131,6 +133,18 @@ struct ComparisonControls: View {
                 JobStatus(jobs: session.jobs)
             }
         }
+    }
+
+    private static func summarizeAlignment(_ result: TimelineAlignment) -> String {
+        if let first = result.segments.first(where: { $0.kind != .unmatchedGap }),
+           let mapped = result.mapLeaderToFollower(pts: first.leaderStartPTS) {
+            let deltaMs = mapped.pts.milliseconds - first.leaderStartPTS.milliseconds
+            if abs(result.detectedDriftRatio - 1) > 1e-4 {
+                return String(format: "%+.0f ms · %.4fx · confidence %.2f", deltaMs, result.detectedDriftRatio, result.confidence)
+            }
+            return String(format: "%+.0f ms · %d seg · confidence %.2f", deltaMs, result.segments.count, result.confidence)
+        }
+        return String(format: "%d frames · confidence %.2f", result.globalFrameOffset, result.confidence)
     }
 }
 
@@ -170,8 +184,15 @@ struct ComparisonStage: View {
             .frame(width: size.width, height: size.height)
             .coordinateSpace(name: "comparison")
         }
+        .onAppear {
+            follower.hdrOutputEnabled = session.player.hdrOutputEnabled
+        }
+        .onChange(of: session.player.hdrOutputEnabled) { _, enabled in
+            follower.hdrOutputEnabled = enabled
+        }
         .task(id: SampleKey(leader: ObjectIdentifier(session.player), url: state.url, roi: state.roi, mode: state.mode,
-                            offset: state.offset, correction: session.player.colorOverride)) {
+                            offset: state.offset, correction: session.player.colorOverride,
+                            hdrOutput: session.player.hdrOutputEnabled)) {
             await measure()
         }
     }
@@ -183,6 +204,7 @@ struct ComparisonStage: View {
         let mode: ComparisonMode
         let offset: ComparisonOffset
         let correction: ColorOverride?
+        let hdrOutput: Bool
     }
 
     private func measure() async {
@@ -197,9 +219,9 @@ struct ComparisonStage: View {
         state.metric = "Waiting for both frames"
         let context = CIContext()
         for await _ in leader.clock.times(every: .milliseconds(250)) {
+            guard !Task.isCancelled else { return }
             guard let left = await leader.currentFrameSnapshot(), let right = await follower.currentFrameSnapshot(),
                   last != [left.pts, right.pts] else { continue }
-            last = [left.pts, right.pts]
             do {
                 if state.mode == .difference {
                     let image = try await Self.difference(left, right, context)
@@ -207,10 +229,11 @@ struct ComparisonStage: View {
                     delta = image
                 }
                 async let first = a.extractBatch([.init(target: .pts(left.pts), colorOverride: leader.colorOverride)])
-                async let second = b.extractBatch([.init(target: .pts(right.pts))])
+                async let second = b.extractBatch([.init(target: .pts(right.pts), colorOverride: follower.colorOverride)])
                 guard let one = try await first.first, let two = try await second.first else { throw ComparisonFailure.missingFrame }
                 let value = try await Self.metrics(one.frame, two.frame, state.region)
                 try Task.checkCancellation()
+                last = [left.pts, right.pts]
                 state.metric = String(format: "%@ · PSNR %.2f dB · SSIM %.5f", value.domain.rawValue, value.psnr, value.ssim)
             } catch {
                 guard !Task.isCancelled else { return }

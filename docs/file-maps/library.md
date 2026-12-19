@@ -31,7 +31,7 @@
 - `MetalFrameTap.swift`, `TappedVideoFrame.swift`, `PlaybackTelemetry.swift` - `TappedFrameDescriptor`, `TappedMetalFrame`, video queue, native texture ownership and `DecoderPolicy.hardwarePlayRawPause` refinement
 - `TimelineAlignment.swift`, `PlaybackComparison.swift` - `ComparisonOffset`, `TimelineAlignment`, `AlignmentSegment`, frame matching, `ReferenceComparisonPairer`, `stepBoth` and `seekBoth`
 - `AlignmentProbes.swift` - Indexed, off-clock Y-plane windows with `extractLumaThumbnails` and `LumaThumbnail`
-- `AlignmentSolver.swift`, `TimelineAlignment.swift` - `solveAlignment`, `resolveAlignmentSpan`, FFT speed search, visual sequence matching, options, anchors and diagnostics
+- `AlignmentSolver.swift`, `TimelineAlignment.swift` - `solveAlignment`, `resolveAlignmentSpan`, FFT speed search, visual sequence matching, `TimelineAlignmentOptions`, anchors and diagnostics
 - `FrameMetrics.swift` - `FrameMetricResult`, `RegionOfInterest`, chroma-aware PSNR, global SSIM and absolute deltas
 - `FrameDifferenceScanner.swift` - Pull-based aligned comparisons, drift, anomalies, navigation and bounded reports
 - `ContactSheetGenerator.swift` - Indexed selection, SDR compositing, timecode labels, tile metadata and PNG export
@@ -52,4 +52,4 @@
 - `BDMVTypes.swift`, `BDMVSourceProvider.swift`, `BDMVSelection.swift` - `BDMVCatalog`, MPLS/CLPI parsers, `FolderBDMVSourceProvider`, `selectingPlaylist`, `catalogBDMV`
 - `BitmapSubtitleExtractor.swift`, `SubtitleDecoder.swift` - Pull-based PGS and DVD SPU extraction, forced objects, display bounds and DVD palettes. `MediaProber.swift` accepts standalone SUP
 - `BDMVPlaylistExporter.swift`, `BDMVTypes.swift` - `inspectBDMVPlaylistRemux`, `exportBDMVPlaylistLossless` and `exportBDMVPlaylistLosslessWithReport` (MKV, LPCM rewrap, PGS merge). Format notes in `docs/reference/bdmv.md`
-- `PsychoFrame.docc/` - DocC landing page `PsychoFrame.md`, controller topics and four articles. Every public symbol has `///` docs
+- `PsychoFrame.docc/` - DocC landing page `PsychoFrame.md`, `PsychoFrameController` and `PsychoFrameTools` topics, and six host/subsystem articles covering all v0.4.0 APIs. Every public symbol has `///` docs

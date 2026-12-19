@@ -1,21 +1,22 @@
 # ``PsychoFrame``
 
-Chromeless video playback, subtitle rendering and frame inspection for macOS apps.
+Chromeless video playback, subtitle rendering, HDR analysis, comparison, and frame inspection for macOS apps.
 
 ## Overview
 
 Psycho Frame is an embeddable Swift package for macOS 27 and later on Apple Silicon. It demuxes and
 decodes with FFmpeg and VideoToolbox, presents frames through `AVSampleBufferDisplayLayer`, and uses
 `AVSampleBufferRenderSynchronizer` as the clock. It draws only video and subtitles: the host app owns
-every control, menu and window.
+every control, menu, and window.
 
 A ``PsychoFrameController`` plays one source at a time and is shown by one ``PsychoFrameViewport``.
-Each controller is isolated, with its own clock, renderer, `libass` instance and caches, and it writes
-nothing to disk. System media controls, Picture-in-Picture and display sleep assertions stay off unless
+Each controller is isolated, with its own clock, renderer, `libass` instance, and caches, and it writes
+nothing to disk. System media controls, Picture-in-Picture, and display sleep assertions stay off unless
 the host opts in.
 
-Inspection features are opt-in through ``PsychoFrameCapability`` in ``PsychoFrameConfiguration``. A
-capability that is not enabled starts no task, timer, cache or extra decode pass.
+Inspection, alignment, scope, still-export, and batch-subtitle capabilities are opt-in through
+``PsychoFrameCapability`` in ``PsychoFrameConfiguration``. A capability that is not enabled starts no
+task, timer, cache, Metal pipeline, or extra decode pass.
 
 ## Topics
 
@@ -27,8 +28,16 @@ capability that is not enabled starts no task, timer, cache or extra decode pass
 - ``PsychoFrameConfiguration``
 - ``PsychoFrameCapability``
 - ``PlaybackClock``
+- ``CapabilityReport``
+- ``CapabilityAvailabilityState``
+- ``CapabilityStatusReason``
+- ``ResourceBudgetCoordinator``
+- ``ResourceBudgetConfiguration``
+- ``ResourceBudgetSnapshot``
+- ``ResourceKind``
+- ``MemoryPressurePolicy``
 
-### Sources and probing
+### Sources, probing, and caching
 
 - ``MediaSource``
 - ``ResolvedMediaSelection``
@@ -41,16 +50,32 @@ capability that is not enabled starts no task, timer, cache or extra decode pass
 - ``MediaChapter``
 - ``PixelCrop``
 - ``StreamID``
+- ``VideoPacketIndex``
+- ``VideoPacketEntry``
+- ``VideoPacketIndexer``
+- ``KeyframeSearchDirection``
+- ``PacketIndexCache``
+- ``PacketIndexCacheOptions``
+- ``PacketIndexFingerprintMode``
+- ``MediaSourceFingerprint``
+- ``PacketIndexCacheStatistics``
+- ``CachedVideoPacketIndex``
+- ``RationalTime``
+- ``Rational``
+- ``RationalFrameRate``
+- ``Timecode``
 
 ### Decode and audio policies
 
 - ``DecoderPolicy``
+- ``DecodePolicy``
+- ``AV1FilmGrainPolicy``
 - ``DeinterlaceMode``
 - ``AudioTimePitchPolicy``
 - ``SlowMotionAudioPolicy``
 - ``EmbeddedSubtitlePolicy``
 
-### Picture geometry
+### Picture geometry and provenance
 
 - ``ViewportDisplayPolicy``
 - ``CropMode``
@@ -60,14 +85,190 @@ capability that is not enabled starts no task, timer, cache or extra decode pass
 - ``ViewportGeometry``
 - ``VideoGeometry``
 - ``VideoSize``
+- ``RationalSize``
+- ``DisplayTransform``
+- ``VideoCropRect``
+- ``FrameIdentity``
+- ``ActiveDecodePath``
+- ``TimestampProvenance``
+- ``TimingConfidence``
+- ``VideoPictureType``
+- ``SourceField``
+- ``ContributingFrameReference``
+- ``ProcessingProvenance``
+- ``ProcessingSource``
+- ``ProcessingDecode``
+- ``ProcessingSteps``
+- ``ProcessingPrecision``
+- ``ProcessingEnvironment``
+- ``ProcessingResult``
+- ``MeasurementDomain``
 
-### Color and HDR output
+### Frame inspection, transforms, and Metal
 
+- <doc:FrameInspectionAndMetal>
+- ``TappedVideoFrame``
+- ``TappedMetalFrame``
+- ``TappedFrameDescriptor``
+- ``MetalFrameTap``
+- ``MetalFrameTapError``
+- ``FrameMetadata``
+- ``GOPRingBufferStats``
+- ``SoftwareVideoFrame``
+- ``SoftwarePlaneDescriptor``
+- ``SampleBitAlignment``
+- ``ChromaSubsampling``
+- ``FrameExtractor``
+- ``FrameExtractorConfiguration``
+- ``FrameExtractionRequest``
+- ``FrameExtractionTarget``
+- ``ExtractedFrameResult``
+- ``FrameExtractionStatistics``
+- ``FrameExtractionError``
+- ``SourceTransform``
+- ``FieldParity``
+- ``BWDIFConfiguration``
+- ``IVTCConfiguration``
+- ``MixedCadencePolicy``
+- ``ZScaleOutputOptions``
+- ``ZScaleKernel``
+- ``ZScaleDither``
+
+### Video scopes
+
+- ``VideoScopeEngine``
+- ``VideoScopeRequest``
+- ``VideoScopeKind``
+- ``VideoScopes``
+- ``VideoScopePixelProbe``
+- ``VideoScopeFalseColorHeatmap``
+- ``FalseColorZone``
+- ``VideoScopeWaveform``
+- ``VideoScopeParade``
+- ``VideoScopeVectorscope``
+- ``VectorscopeGraticuleTarget``
+- ``VideoScopeHistogram``
+- ``VideoScopeChannel``
+
+### Color, HDR, and still images
+
+- <doc:HDRColorAndAudioAnalysis>
 - ``ColorOverride``
 - ``ColorMetadata``
+- ``ColorMetadataProvenance``
 - ``YCbCrMatrixKind``
+- ``ChromaLocation``
+- ``VideoFieldOrder``
 - ``HDROutputMode``
 - ``HDROutputLayerPolicy``
+- ``HLGDisplayAssumptions``
+- ``DolbyVisionMetadata``
+- ``DolbyVisionProcessingStage``
+- ``DolbyVisionRPUHeader``
+- ``DolbyVisionColorMetadata``
+- ``DolbyVisionNLQParameters``
+- ``DolbyVisionReshapingCurve``
+- ``DolbyVisionDataMapping``
+- ``DolbyVisionLevel1Metadata``
+- ``DolbyVisionLevel5Metadata``
+- ``HDR10PlusMetadata``
+- ``HDR10PlusWindow``
+- ``ColorSampleOptions``
+- ``ColorSampleRadius``
+- ``ColorSamplingSpace``
+- ``ColorAveragingMode``
+- ``SDRReferenceSRGB``
+- ``SampledFrameColor``
+- ``HostPixelBufferInput``
+- ``HostPixelStorage``
+- ``LinearLuminanceScale``
+- ``ImageOrientation``
+- ``AlphaMode``
+- ``PixelBufferError``
+- ``StillImageDecodeOptions``
+- ``DecodedStillImage``
+- ``ICCProfileInfo``
+- ``HDRGainMapInfo``
+- ``HDRStillExportOptions``
+- ``HDRStillExportMode``
+- ``HDRStillExportResult``
+- ``StillPNGExportBitDepth``
+- ``PNGColorInformation``
+- ``PNGContentLightLevelPolicy``
+- ``MasteringDisplayVolume``
+- ``ContentLightLevelInfo``
+- ``StillImageError``
+
+### Comparison, alignment, and scanners
+
+- <doc:ComparisonAndAlignment>
+- ``ComparisonOffset``
+- ``TimelineAlignment``
+- ``AlignmentSegment``
+- ``AlignmentSegmentKind``
+- ``FollowerPosition``
+- ``FrameMatchPolicy``
+- ``UnequalFrameRatePolicy``
+- ``ComparisonSyncToken``
+- ``ComparisonSlot``
+- ``ComparisonFailure``
+- ``ReferenceComparisonResult``
+- ``ReferenceComparisonPairer``
+- ``TimelineAlignmentOptions``
+- ``AlignmentOptions``
+- ``AlignmentAnchor``
+- ``AlignmentCandidate``
+- ``AlignmentProbeDiagnostic``
+- ``AlignmentProgress``
+- ``AlignmentError``
+- ``LumaThumbnail``
+- ``FrameMetricResult``
+- ``FramePlaneMetrics``
+- ``RegionOfInterest``
+- ``FrameMetricError``
+- ``FrameDifferenceScanRequest``
+- ``FrameDifferenceKind``
+- ``FrameDifferenceSample``
+- ``FrameDifferenceUpdate``
+- ``FrameDifferenceSpan``
+- ``FrameSequenceAnomaly``
+- ``FrameDifferenceReport``
+- ``BlackDuplicateScanRequest``
+- ``DuplicateDetectionMode``
+- ``BlackFrameSpan``
+- ``DuplicateFrameRun``
+- ``BlackDuplicateScanUpdate``
+- ``BlackDuplicateScanReport``
+- ``VisualScanResult``
+- ``SceneCutMarker``
+- ``FrameVisualSignature``
+- ``ActiveAreaEstimate``
+- ``ContactSheetRequest``
+- ``ContactSheetFrameSelection``
+- ``ContactSheetLayout``
+- ``ContactSheetTileMetadata``
+- ``ContactSheetResult``
+- ``ContactSheetError``
+- ``MediaIntegrityScanRequest``
+- ``MediaIntegrityScanMode``
+- ``MediaIntegrityIssueKind``
+- ``MediaIntegritySeverity``
+- ``MediaIntegrityIssue``
+- ``MediaIntegrityStreamSummary``
+- ``MediaIntegrityProgress``
+- ``MediaIntegrityReport``
+- ``HDRMetadataTimelineRequest``
+- ``HDRFormatKind``
+- ``HDRFrameSpan``
+- ``HDRMetadataState``
+- ``HDRMetadataChangeEvent``
+- ``HDRMetadataTimelineSpan``
+- ``DolbyVisionActiveAreaSpan``
+- ``HDR10PlusTimelineSpan``
+- ``DolbyVisionL1Sample``
+- ``DolbyVisionL1Summary``
+- ``HDRMetadataTimelineUpdate``
+- ``HDRMetadataTimelineReport``
 
 ### Subtitles and live ASS
 
@@ -81,21 +282,30 @@ capability that is not enabled starts no task, timer, cache or extra decode pass
 - ``SubtitleEngineDiagnostics``
 - ``ASSYCbCrMatrixHeader``
 - ``SubtitleError``
+- ``ASSBatchInspectionRequest``
+- ``ASSScriptSource``
+- ``ASSFontSource``
+- ``ASSSampleTimes``
+- ``ASSInspectionSample``
+- ``ASSInspectedEvent``
+- ``ASSAttributionConfidence``
+- ``ASSCanvasEdge``
+- ``ASSFontDiagnostic``
+- ``ASSGlyphDiagnosticConfidence``
+- ``ASSBatchInspectionReport``
+- ``ASSInspectionError``
+- ``SubtitleVisualDiffRequest``
+- ``SubtitleVisualChangeKind``
+- ``SubtitleVisualDiffSample``
+- ``SubtitleVisualDiffReport``
+- ``BitmapSubtitleExtractionRequest``
+- ``BitmapSubtitleCue``
+- ``BitmapSubtitleObject``
+- ``BitmapSubtitleExtractionResult``
+- ``DVDCLUTProvenance``
+- ``BitmapSubtitleError``
 
-### Frame inspection
-
-- <doc:FrameInspectionAndMetal>
-- ``TappedVideoFrame``
-- ``FrameMetadata``
-- ``GOPRingBufferStats``
-- ``VideoPacketIndex``
-- ``VideoPacketEntry``
-- ``VideoPacketIndexer``
-- ``KeyframeSearchDirection``
-- ``RationalTime``
-- ``Rational``
-
-### Timeline and audio tools
+### Timeline, PCM, and audio QC
 
 - ``PlaybackRange``
 - ``ExternalAudioSource``
@@ -104,6 +314,20 @@ capability that is not enabled starts no task, timer, cache or extra decode pass
 - ``AudioPeakBucket``
 - ``TimelineThumbnail``
 - ``TimelineError``
+- ``PCMExtractionRequest``
+- ``PCMChannelLayoutMode``
+- ``PCMSampleFormat``
+- ``PCMSamples``
+- ``PCMTimingProvenance``
+- ``PCMBuffer``
+- ``PCMChunk``
+- ``AudioProbeBuffer``
+- ``AudioQCConfiguration``
+- ``AudioQCAccumulator``
+- ``AudioInspection``
+- ``AudioLoudness``
+- ``AudioChannelInspection``
+- ``AudioSilenceSpan``
 
 ### Telemetry
 
@@ -126,6 +350,17 @@ capability that is not enabled starts no task, timer, cache or extra decode pass
 - ``BDMVTrackInfo``
 - ``BDMVSourceProvider``
 - ``FolderBDMVSourceProvider``
+- ``BDMVRemuxPlan``
+- ``BDMVRemuxReport``
+- ``BDMVRemuxStream``
+- ``BDMVRemuxStreamStats``
+- ``BDMVOmittedStream``
+- ``BDMVOmittedStreamReason``
+- ``BDMVRemuxTimeRange``
+- ``BDMVRemuxChapter``
+- ``BDMVTimestampCorrections``
+- ``BDMVSharedPIDAudioStatus``
+- ``BDMVDolbyVisionELStatus``
 
 ### Build and errors
 

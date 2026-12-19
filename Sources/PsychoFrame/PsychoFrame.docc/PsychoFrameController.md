@@ -5,6 +5,7 @@
 ### Creating a player
 
 - ``init(configuration:)``
+- ``init(configuration:resourceBudgetCoordinator:)``
 - ``configuration``
 - ``attach(displayLayer:)``
 - ``attach(subtitleLayer:)``
@@ -20,6 +21,7 @@
 - ``openBDMVPlaylist(_:playlistID:angle:)``
 - ``bdmvCatalog``
 - ``swapSource(to:preservingTime:)``
+- ``swapSource(to:preservingTime:offset:)``
 - ``close()``
 - ``teardown()``
 - ``mediaInfo``
@@ -64,7 +66,7 @@
 - ``viewPointToPlayRes(_:containerSize:playRes:)``
 - ``syncDisplayOverrides(reapplyPausedFrame:)``
 
-### Color, HDR and deinterlacing
+### Color, HDR, and deinterlacing
 
 - ``colorOverride``
 - ``hdrOutputEnabled``
@@ -73,6 +75,8 @@
 - ``setDeinterlaceMode(_:)``
 - ``sourceFieldOrder``
 - ``isSourceInterlaced``
+- ``sampleCurrentFrameColor(at:options:)``
+- ``currentVideoScopes(request:using:)``
 
 ### Tracks and subtitles
 
@@ -94,11 +98,12 @@
 - ``currentSubtitleOverlayImage()``
 - ``subtitleDiagnostics()``
 
-### Frame inspection
+### Frame inspection and Metal
 
 - ``currentFrameSnapshot()``
 - ``bufferedFrames(around:radius:)``
 - ``gopRingBufferStats``
+- ``setMetalFrameTap(_:)``
 - ``captureFrame(atMs:includeSubtitles:)``
 - ``captureFrame(at:includeSubtitles:)``
 - ``generateThumbnailStrip(count:maxDimension:)``
@@ -115,7 +120,13 @@
 ### Comparison
 
 - ``attachFollower(_:)``
+- ``attachFollower(_:offset:unequalFrameRatePolicy:allowMixedDecodePaths:)``
+- ``updateComparisonOffset(_:)``
 - ``detachFollower(_:)``
+- ``setReferenceComparisonHandler(_:)``
+- ``stepBoth(delta:)``
+- ``seekBoth(to:exact:matchPolicy:)-(CMTime,_,_)``
+- ``seekBoth(to:exact:matchPolicy:)-(RationalTime,_,_)``
 
 ### Telemetry
 

@@ -318,7 +318,7 @@ public struct HDR10PlusMetadata: Sendable, Hashable, Codable {
     init?(frame: UnsafePointer<AVFrame>) {
         guard let side = av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS),
               side.pointee.size >= MemoryLayout<AVDynamicHDRPlus>.size, let data = side.pointee.data else { return nil }
-        self.init(copying: UnsafeRawPointer(data).load(as: AVDynamicHDRPlus.self))
+        self.init(copying: UnsafeRawPointer(data).loadUnaligned(as: AVDynamicHDRPlus.self))
     }
 
     init(copying value: AVDynamicHDRPlus) {

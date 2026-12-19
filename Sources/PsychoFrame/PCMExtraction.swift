@@ -265,7 +265,11 @@ struct PCMPriming {
         var storage = av_packet_alloc()
         defer { av_packet_free(&storage) }
         guard let copy = storage, packet.reference(into: copy) >= 0 else { throw EngineError.decoderFailed("Packet reference") }
-        let padding = Self.skip(UnsafePointer(copy), initialPadding: Int(parameters.pointee.initial_padding))
+        var padding = Self.skip(UnsafePointer(copy), initialPadding: Int(parameters.pointee.initial_padding))
+        if padding == 0, parameters.pointee.codec_id == AV_CODEC_ID_OPUS,
+           parameters.pointee.extradata_size >= 12, let extra = parameters.pointee.extradata {
+            padding = Int(UInt16(littleEndian: UnsafeRawPointer(extra).loadUnaligned(fromByteOffset: 10, as: UInt16.self)))
+        }
         trim = padding
         if parameters.pointee.codec_id == AV_CODEC_ID_AAC, padding > 0,
            Self.skip(UnsafePointer(copy), initialPadding: 0) == 0 {

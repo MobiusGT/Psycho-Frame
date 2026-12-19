@@ -1,12 +1,12 @@
 # Host Integration
 
-Add the package, mount a viewport, and drive playback from your own controls.
+Add the package, mount a viewport, configure opt-in capabilities, and drive playback from your own controls.
 
 ## Overview
 
 A host app creates one ``PsychoFrameController`` per document or player surface, shows it in one
-``PsychoFrameViewport``, and calls the controller from its own buttons, menus and shortcuts. Psycho
-Frame never adds chrome, registers Now Playing metadata, takes media keys or enables
+``PsychoFrameViewport``, and calls the controller from its own buttons, menus, and shortcuts. Psycho
+Frame never adds chrome, registers Now Playing metadata, takes media keys, or enables
 Picture-in-Picture unless the configuration asks for it.
 
 ### Add the package
@@ -16,7 +16,7 @@ dependency and the `PsychoFrame` product to the host target:
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.2.0")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.0")
 
 // Target dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")
@@ -60,7 +60,7 @@ the controller. Put timecode and scrubber views in small leaf views that pull fr
 ``PlaybackClock/times(every:)`` inside a `task`. Never read the clock in a parent body, or the parent
 and the viewport redraw on every tick.
 
-### Opt into features
+### Opt into features and inspect capability status
 
 ``PsychoFrameConfiguration/enabledCapabilities`` starts empty. Add only what the host uses:
 
@@ -71,7 +71,33 @@ let controller = PsychoFrameController(configuration: PsychoFrameConfiguration(
 ```
 
 ``PsychoFrameConfiguration/isEnabled(_:)`` also checks the build flavor, so a `VIDEO_TS` request is
-ignored in the LGPL build. Calls that need a missing capability throw ``TimelineError/disabled(_:)``.
+ignored in the LGPL build. Calls that need a missing capability fail immediately with typed errors
+(such as ``TimelineError/disabled(_:)``, ``AlignmentError/capabilityDisabled(_:)``,
+``StillImageError/capabilityDisabled(_:)``, or ``ASSInspectionError/capabilityDisabled(_:)``) before
+allocating decoders, `libass` sessions, or Metal pipelines.
+
+Use ``CapabilityReport`` to surface compiled, machine, source, and host-configuration availability in
+host diagnostics without probing hardware or allocating resources. When running multiple concurrent
+inspection tasks or dual Metal taps, pass a ``ResourceBudgetConfiguration`` in
+``PsychoFrameConfiguration/resourceBudget`` or share a ``ResourceBudgetCoordinator`` to cap CPU and
+GPU memory pressure.
+
+### Importing `Foundation` alongside `PsychoFrame`
+
+`Foundation` defines its own `AlignmentOptions` option set on macOS, and the ``PsychoFrame/PsychoFrame``
+namespace enum shadows module-qualified lookups. When a host file imports both `Foundation` and
+`PsychoFrame`, use ``TimelineAlignmentOptions`` (a direct type alias for ``AlignmentOptions``) when
+configuring ``PsychoFrameTools/solveAlignment(leader:follower:options:progress:)`` or
+``PsychoFrameTools/resolveAlignmentSpan(leader:follower:leaderRange:anchors:options:)``.
+
+### Network share I/O notes
+
+``PsychoFrameTools/inspectBDMVPlaylistRemux(from:playlistID:angle:chapterRange:)`` demuxes and reads
+the selected packet range across the playlist's `.m2ts` clips to compute exact repacked payload sizes
+(including LPCM rewrapping and merged PGS display sets) and keyframe lead-in. On large Blu-ray
+playlists mounted over SMB or other network shares, pre-flight inspection carries the same sequential
+read I/O cost as scanning the selected range. Always run it in a cancellable task so cancelling the
+task immediately aborts blocking reads.
 
 ### Control HDR output
 
@@ -91,9 +117,9 @@ case .extendedDynamicRange: break        // HDR video with EDR headroom
 
 The controller applies ``HDROutputLayerPolicy`` to its display layer: `CALayer.DynamicRange.high`
 when on, and `.standard` with `toneMapMode = .ifSupported` when off. Decoding and pixel buffers are
-untouched, so hardware decode, ``DecoderPolicy/forceSoftwareRaw`` and color overrides behave the same.
-Subtitles stay anchored to SDR reference white in both modes. Off-clock captures, the frame tap and
-exports keep their own color handling.
+untouched, so hardware decode, ``DecoderPolicy/forceSoftwareRaw``, and color overrides behave the same.
+Subtitles stay anchored to SDR reference white in both modes. Off-clock captures, video scopes, the
+frame tap, and PNG exports keep their own color handling.
 
 ### Keep embedded players quiet
 

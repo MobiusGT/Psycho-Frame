@@ -516,7 +516,15 @@ public enum FormatDescriptionBuilder {
             kCMFormatDescriptionYCbCrMatrix_SMPTE_240M_1995 as String: AVCOL_SPC_SMPTE240M,
         ]
         let primaries = (extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String).flatMap { primariesMap[$0] } ?? AVCOL_PRI_UNSPECIFIED
-        let transfer = (extensions[kCMFormatDescriptionExtension_TransferFunction] as? String).flatMap { transferMap[$0] } ?? AVCOL_TRC_UNSPECIFIED
+        let transferKey = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String
+        let transfer: AVColorTransferCharacteristic
+        if transferKey == kCMFormatDescriptionTransferFunction_UseGamma as String,
+           let gamma = (extensions[kCMFormatDescriptionExtension_GammaLevel] as? NSNumber)?.doubleValue,
+           abs(gamma - 2.8) < 0.05 {
+            transfer = AVCOL_TRC_GAMMA28
+        } else {
+            transfer = transferKey.flatMap { transferMap[$0] } ?? AVCOL_TRC_UNSPECIFIED
+        }
         let matrix = (extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String).flatMap { matrixMap[$0] } ?? AVCOL_SPC_UNSPECIFIED
         let range: AVColorRange
         if let full = extensions[kCMFormatDescriptionExtension_FullRangeVideo] as? Bool {

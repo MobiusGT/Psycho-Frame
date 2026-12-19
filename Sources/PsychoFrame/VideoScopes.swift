@@ -355,9 +355,11 @@ private struct ScopeTextures {
     }
 }
 
-private struct ScopeKernel {
+private final class ScopeKernel {
     let queue: any MTLCommandQueue
     let state: any MTLComputePipelineState
+    private var dataBuffer: (any MTLBuffer)?
+    private var statsBuffer: (any MTLBuffer)?
 
     init(_ device: any MTLDevice) throws {
         let library = try device.makeLibrary(source: Self.source, options: nil)
@@ -365,6 +367,29 @@ private struct ScopeKernel {
         else { throw MetalFrameTapError.unavailable }
         state = try device.makeComputePipelineState(function: function)
         self.queue = queue
+    }
+
+    var allocatedBytes: Int { (dataBuffer?.length ?? 0) + (statsBuffer?.length ?? 0) }
+
+    func buffers(dataBytes: Int, statsBytes: Int) throws -> (data: any MTLBuffer, stats: any MTLBuffer) {
+        let data = try acquire(&dataBuffer, minimumBytes: max(4, dataBytes))
+        let stats = try acquire(&statsBuffer, minimumBytes: max(16, statsBytes))
+        return (data, stats)
+    }
+
+    private func acquire(_ slot: inout (any MTLBuffer)?, minimumBytes: Int) throws -> any MTLBuffer {
+        // Reuse shared buffers across sustained polling while releasing oversized buffers
+        // (for example, after switching from a large false-color heatmap back to a histogram).
+        if let existing = slot, existing.length >= minimumBytes,
+           existing.length <= max(minimumBytes * 4, 64 * 1024) {
+            return existing
+        }
+        slot = nil
+        guard let fresh = queue.device.makeBuffer(length: minimumBytes, options: .storageModeShared) else {
+            throw MetalFrameTapError.unavailable
+        }
+        slot = fresh
+        return fresh
     }
 
     // Each thread reduces up to 64 samples. Interleaving threads keeps adjacent texture reads contiguous.
@@ -491,47 +516,48 @@ private extension ScopePass {
     }
 
     func metal(_ textures: ScopeTextures, kernel: ScopeKernel) throws -> VideoScopes {
-        let threads = count == 0 ? 1 : (pixels + 63) / 64
-        let device = textures.first.device
-        let statsCount = 1 + (hist < 0 ? 0 : threads * 4)
-        guard let buffer = device.makeBuffer(length: max(1, count) * 4, options: .storageModeShared),
-              let stats = device.makeBuffer(length: statsCount * 16, options: .storageModeShared),
-              let command = kernel.queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder()
-        else { throw MetalFrameTapError.unavailable }
-        memset(buffer.contents(), 0, count * 4)
-        let probeIndex = request.kinds.contains(.pixelProbe) ? (point.y - crop.y) * crop.width + point.x - crop.x : -1
-        let params = [crop.x, crop.y, crop.width, crop.height, request.columns, request.rows, request.size, request.bins,
-                      wave, parade, vector, hist, heat, textures.mode, threads, probeIndex, count == 0 ? 1 : 0, transfer,
-                      (1 << textures.bits) - 1, pipeline.color.range == .limited ? 1 : 0, FalseColorZone.legend.count].map(Int32.init)
-        let zones = FalseColorZone.legend.map { SIMD2(Float($0.minimumNits).bitPattern, unsafeBitCast($0.rgba, to: UInt32.self)) }
-        encoder.setComputePipelineState(kernel.state)
-        encoder.setTexture(textures.first, index: 0)
-        encoder.setTexture(textures.uv ?? textures.first, index: 1)
-        encoder.setTexture(textures.v ?? textures.first, index: 2)
-        encoder.setBytes(params, length: params.count * 4, index: 0)
-        let floats = uniforms(textures)
-        encoder.setBytes(floats, length: floats.count * 16, index: 1)
-        encoder.setBuffer(buffer, offset: 0, index: 2)
-        encoder.setBuffer(stats, offset: 0, index: 3)
-        encoder.setBytes(zones, length: zones.count * 8, index: 4)
-        let group = MTLSize(width: kernel.state.threadExecutionWidth, height: 1, depth: 1)
-        encoder.dispatchThreads(.init(width: threads, height: 1, depth: 1), threadsPerThreadgroup: group)
-        encoder.endEncoding()
-        command.commit()
-        command.waitUntilCompleted()
-        guard command.status == .completed else { throw command.error ?? MetalFrameTapError.unavailable }
-        try Task.checkCancellation()
-        let values = stats.contents().assumingMemoryBound(to: SIMD4<Float>.self)
-        var moments = Moments()
-        for i in stride(from: 1, to: statsCount, by: 4) {
-            moments.low = simd_min(moments.low, SIMD4(values[i]))
-            moments.high = simd_max(moments.high, SIMD4(values[i + 1]))
-            moments.total += SIMD4(values[i + 2])
-            moments.clipped += SIMD4(values[i + 3])
-        }
-        let pixel = probeIndex < 0 ? nil : sourcePixel(values[0], textures)
-        return try withExtendedLifetime((buffer, stats)) {
-            try result(.init(start: buffer.contents().assumingMemoryBound(to: UInt32.self), count: count), moments, pixel)
+        try autoreleasepool {
+            // Cap compute threads at 4,096 so stats reduction stays bounded (<= 256 KiB) even at 4K/8K.
+            let threads = count == 0 ? 1 : min(4_096, (pixels + 63) / 64)
+            let statsCount = 1 + (hist < 0 ? 0 : threads * 4)
+            let (buffer, stats) = try kernel.buffers(dataBytes: max(1, count) * 4, statsBytes: statsCount * 16)
+            guard let command = kernel.queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder()
+            else { throw MetalFrameTapError.unavailable }
+            if count > 0 { memset(buffer.contents(), 0, count * 4) }
+            let probeIndex = request.kinds.contains(.pixelProbe) ? (point.y - crop.y) * crop.width + point.x - crop.x : -1
+            let params = [crop.x, crop.y, crop.width, crop.height, request.columns, request.rows, request.size, request.bins,
+                          wave, parade, vector, hist, heat, textures.mode, threads, probeIndex, count == 0 ? 1 : 0, transfer,
+                          (1 << textures.bits) - 1, pipeline.color.range == .limited ? 1 : 0, FalseColorZone.legend.count].map(Int32.init)
+            let zones = FalseColorZone.legend.map { SIMD2(Float($0.minimumNits).bitPattern, unsafeBitCast($0.rgba, to: UInt32.self)) }
+            encoder.setComputePipelineState(kernel.state)
+            encoder.setTexture(textures.first, index: 0)
+            encoder.setTexture(textures.uv ?? textures.first, index: 1)
+            encoder.setTexture(textures.v ?? textures.first, index: 2)
+            encoder.setBytes(params, length: params.count * 4, index: 0)
+            let floats = uniforms(textures)
+            encoder.setBytes(floats, length: floats.count * 16, index: 1)
+            encoder.setBuffer(buffer, offset: 0, index: 2)
+            encoder.setBuffer(stats, offset: 0, index: 3)
+            encoder.setBytes(zones, length: zones.count * 8, index: 4)
+            let group = MTLSize(width: kernel.state.threadExecutionWidth, height: 1, depth: 1)
+            encoder.dispatchThreads(.init(width: threads, height: 1, depth: 1), threadsPerThreadgroup: group)
+            encoder.endEncoding()
+            command.commit()
+            command.waitUntilCompleted()
+            guard command.status == .completed else { throw command.error ?? MetalFrameTapError.unavailable }
+            try Task.checkCancellation()
+            let values = stats.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+            var moments = Moments()
+            for i in stride(from: 1, to: statsCount, by: 4) {
+                moments.low = simd_min(moments.low, SIMD4(values[i]))
+                moments.high = simd_max(moments.high, SIMD4(values[i + 1]))
+                moments.total += SIMD4(values[i + 2])
+                moments.clipped += SIMD4(values[i + 3])
+            }
+            let pixel = probeIndex < 0 ? nil : sourcePixel(values[0], textures)
+            return try withExtendedLifetime((buffer, stats)) {
+                try result(.init(start: buffer.contents().assumingMemoryBound(to: UInt32.self), count: count), moments, pixel)
+            }
         }
     }
 
@@ -554,6 +580,7 @@ public actor VideoScopeEngine {
     private var kernel: ScopeKernel?
     private var cache: CVMetalTextureCache?
     var hasPipeline: Bool { kernel != nil }
+    var scratchBufferByteCount: Int { kernel?.allocatedBytes ?? 0 }
 
     /// Captures the capability gate without creating a device or allocating frame resources.
     public init(configuration: PsychoFrameConfiguration = .default) {
@@ -620,19 +647,24 @@ public actor VideoScopeEngine {
         return try pass.metal(textures, kernel: kernel)
     }
 
-    fileprivate func current(_ frame: TappedVideoFrame, crop: VideoCropRect?, request: VideoScopeRequest) throws -> VideoScopes? {
+    fileprivate func current(
+        _ frame: TappedVideoFrame, containerColor: ColorMetadata, crop: VideoCropRect?, request: VideoScopeRequest
+    ) throws -> VideoScopes? {
         try check()
         if cache == nil, let device = MTLCreateSystemDefaultDevice() {
             CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
         }
         guard let cache else { return nil }
-        let id = FrameIdentity(sourceID: UUID(), streamIndex: 0, normalizedTimelinePTS: frame.pts,
-                               decodePath: .hardware, timestampProvenance: .pts, timingConfidence: .exact)
-        let tags = ColorMetadataProvenance(container: frame.effectiveColorMetadata, perFrame: frame.metadata.color)
-        guard let tap = try? frame.pixelBuffer.withUnsafeBuffer({
-            try TappedMetalFrame(pixelBuffer: $0, cache: cache, identity: id, colorProvenance: tags, crop: crop)
-        }) else { return nil }
-        return try computeVideoScopes(for: tap, request: request)
+        defer { CVMetalTextureCacheFlush(cache, 0) }
+        return try {
+            let id = FrameIdentity(sourceID: UUID(), streamIndex: 0, normalizedTimelinePTS: frame.pts,
+                                   decodePath: .hardware, timestampProvenance: .pts, timingConfidence: .exact)
+            let tags = ColorMetadataProvenance(container: containerColor, perFrame: frame.metadata.color)
+            guard let tap = try? frame.pixelBuffer.withUnsafeBuffer({
+                try TappedMetalFrame(pixelBuffer: $0, cache: cache, identity: id, colorProvenance: tags, crop: crop)
+            }) else { return nil }
+            return try computeVideoScopes(for: tap, request: request)
+        }()
     }
 }
 
@@ -672,7 +704,7 @@ extension PsychoFrameController {
             let inset = sourcePixelCrop
             let rect = VideoCropRect(x: inset.left, y: inset.top, width: frame.width - inset.left - inset.right,
                                      height: frame.height - inset.top - inset.bottom)
-            result = try await engine.current(frame, crop: inset == .zero ? nil : rect, request: options)
+            result = try await engine.current(frame, containerColor: streamColor, crop: inset == .zero ? nil : rect, request: options)
         }
         if result == nil {
             guard let shown = await player.currentShownFrame(), let pts = rawPTS(for: shown) else { throw FrameExtractionError.outOfRange }

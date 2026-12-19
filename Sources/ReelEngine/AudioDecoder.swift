@@ -323,7 +323,12 @@ public final class AudioDecoder {
         }
         guard let resampler else { return }
         // Decoder preroll frames that a container marks for discarding (mp4 edit lists).
-        if frame.pointee.flags & AV_FRAME_FLAG_DISCARD != 0 { return }
+        // Advance carriedSkip by the discarded frame length to match libavcodec/decode.c so
+        // multi-frame priming (such as 2112-sample AAC edit lists) still trims the straddling frame.
+        if frame.pointee.flags & AV_FRAME_FLAG_DISCARD != 0 {
+            _ = skipAndPadding(of: frame, decoded: Int(frame.pointee.nb_samples))
+            return
+        }
         scratch.removeAll(keepingCapacity: true)
         let decoded = try resampler.convert(frame, appendingTo: &scratch)
         let (skip, padding) = skipAndPadding(of: frame, decoded: decoded)
@@ -364,7 +369,8 @@ public final class AudioDecoder {
         var padding = 0
         if let side = av_frame_get_side_data(frame, AV_FRAME_DATA_SKIP_SAMPLES), side.pointee.size >= 8, let data = side.pointee.data {
             let bytes = UnsafeRawPointer(data)
-            skip += Int(UInt32(littleEndian: bytes.loadUnaligned(as: UInt32.self)))
+            let sideSkip = Int(UInt32(littleEndian: bytes.loadUnaligned(as: UInt32.self)))
+            if sideSkip > 0 { skip = sideSkip }
             padding = Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self)))
         }
         carriedSkip = max(0, skip - decoded)

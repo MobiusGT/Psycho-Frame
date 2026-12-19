@@ -18,16 +18,17 @@
 - `ContactSheetTests.swift` - PNG dimensions, tile colors, stamps, selection order, allocation limits and cancellation
 - `BlackDuplicateTests.swift` - Luma ranges and precision, active areas, padding and chroma sensitivity, near-match drift, synthetic MP4 and cancellation
 - `ColorAndDolbyVisionTests.swift`, `SoftwareFrameAndIdentityTests.swift` - Synthetic HDR side data, still inputs, provenance, planes, capability gates and shared eviction
-- `StillDecodingTests.swift` - ImageIO PNG, ICC, HEIF, orientation, alpha and malformed image checks
+- `StillDecodingTests.swift` - ImageIO PNG, ICC, HEIF, AVIF, HDR gain-map auxiliary data, orientation, alpha and malformed image checks
 - `HDRStillExportTests.swift` - Independent PNG chunk, CRC, depth, HDR metadata and quantization checks
-- `VideoScopesTests.swift` - Capability gate, flat fields, primaries, crop, HDR reference signals, Metal parity and frame lifetime
+- `VideoScopesTests.swift` - Capability gate, flat fields, primaries, crop, HDR reference signals, 10-bit PQ Metal parity, scratch buffer reuse/shrink, container provenance and frame lifetime
 - `HDRColorSamplerTests.swift` - PQ, HLG, BT.2390, region and geometry references, synthetic MP4 and controller sampling
-- `PCMExtractionTests.swift` - PCM fixtures, sample alignment, resampling, stream parity and cancellation
+- `PCMExtractionTests.swift` - PCM fixtures, compressed AAC/Opus single-trim priming, sample alignment, resampling, stream parity and cancellation
 - `AudioQCTests.swift` - Analytical loudness, gating, true peak, layout and channel diagnostics
 - `ASSBatchInspectionTests.swift` - ASS fixtures, private font evidence, collision, occlusion, clipping, cancellation and synthetic MP4 compositing
 - `SubtitleVisualDiffTests.swift` - Exact rectangle and color references, translation, event transitions and diff cancellation
 - `BDMVRemuxReportTests.swift` - Read-only plans, stream routing, packet totals, keyframe lead-in and contiguous chapter parity
 - `BitmapSubtitleExtractionTests.swift` - Binary SUP and DVD SPU fixtures, forced flags, clear times, palette provenance, limits and cancellation
+- `ReleaseCompatibilityTests.swift` - External-host (`import PsychoFrame` without `@testable`) v0.2.0 API signature locks, `TimelineAlignmentOptions` collision guard, disabled-capability zero-overhead gates and `CapabilityReport` states
 
 ## Upstream tests (Tests/)
 - `ReelCoreTests/`, `ReelEngineTests/` - Upstream suites. Run `ReelEngineTests` only for engine changes

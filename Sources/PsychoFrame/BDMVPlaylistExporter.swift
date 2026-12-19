@@ -25,8 +25,15 @@ extension PsychoFrameTools {
         )
     }
 
-    /// Reads the selected playlist packets without opening an output file or creating directories.
-    /// The estimate includes repacked payloads, merged display sets and approximate Matroska overhead.
+    /// Computes an exact pre-flight remux plan for a Blu-ray playlist or 1-based chapter range
+    /// without opening an output file or creating directories.
+    ///
+    /// To calculate exact repacked payload totals (including Blu-ray LPCM rewrapping and merged PGS
+    /// display sets), keyframe lead-in, and approximate Matroska container overhead, this method
+    /// demuxes and reads the selected packet range across the playlist's `.m2ts` clips. On large
+    /// playlists mounted over SMB or other network shares, pre-flight inspection incurs the same
+    /// sequential read I/O cost as the selected range; run it in a cancellable task and cancel the
+    /// task to abort blocking reads immediately.
     @concurrent
     public static func inspectBDMVPlaylistRemux(
         from folderURL: URL, playlistID: Int, angle: Int = 1, chapterRange: ClosedRange<Int>? = nil

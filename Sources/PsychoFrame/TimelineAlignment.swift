@@ -235,7 +235,17 @@ extension TimelineAlignment {
     }
 }
 
+/// Unambiguous alias for ``AlignmentOptions`` when a host file imports both `Foundation` and `PsychoFrame`.
+///
+/// `Foundation` declares its own `AlignmentOptions` option set on macOS, and the ``PsychoFrame``
+/// namespace enum shadows module qualification. Use `TimelineAlignmentOptions` whenever both
+/// `Foundation` and `PsychoFrame` are imported in the same file.
+public typealias TimelineAlignmentOptions = AlignmentOptions
+
 /// Controls an independent comparison solve. Pass a configuration enabling automatic alignment.
+///
+/// When importing both `Foundation` and `PsychoFrame` in the same file, refer to this type via
+/// ``TimelineAlignmentOptions`` to avoid ambiguity with `Foundation.AlignmentOptions`.
 public struct AlignmentOptions: Sendable, Hashable, Codable {
     /// Host opt-in captured at initialization.
     public let autoAlignmentEnabled: Bool

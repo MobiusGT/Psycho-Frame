@@ -214,7 +214,8 @@ private struct VisualMatcher {
 
 extension PsychoFrameTools {
     /// Solves two normalized video timelines off the playback clock. Enable
-    /// `.autoAlignment` in the configuration passed to the options initializer.
+    /// `.autoAlignment` in the configuration passed to ``TimelineAlignmentOptions``
+    /// (alias for ``AlignmentOptions``).
     @concurrent
     public static func solveAlignment(
         leader: MediaSource, follower: MediaSource, options: AlignmentOptions = .init(),
@@ -225,7 +226,8 @@ extension PsychoFrameTools {
 
     /// Recomputes only the half-open interval between the supplied endpoints.
     /// Manual locks override automatic matches at their coordinates. Outside the
-    /// requested interval the returned mapping is the identity.
+    /// requested interval the returned mapping is the identity. Enable `.autoAlignment`
+    /// via ``TimelineAlignmentOptions`` (alias for ``AlignmentOptions``).
     @concurrent
     public static func resolveAlignmentSpan(
         leader: MediaSource, follower: MediaSource, leaderRange: ClosedRange<RationalTime>,

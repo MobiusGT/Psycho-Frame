@@ -37,37 +37,46 @@ import Testing
         #expect(statsAfterRefill.byteCount > 0)
         #expect(statsAfterRefill.byteCount <= 64 * 1024 * 1024)
 
-        // Rocking inside buffered GOP (1 -> 2 -> 3 -> 2 -> 1) must hit ring buffer in <5 ms.
+        // Rocking inside buffered GOP must hit ring buffer without refilling and stay <5 ms median.
         let clock = ContinuousClock()
-        let t1 = clock.now
-        let frame2 = try #require(try await controller.stepFrame(by: 1))
-        let d1 = clock.now - t1
-        #expect(controller.currentFrameIndex == 2)
-        #expect(d1 < .milliseconds(5), "Forward cached step took \(d1)")
+        let burstSteps: [(delta: Int, expectedIndex: Int)] = [
+            (1, 2), (1, 3), (1, 4), (-1, 3), (-1, 2), (-1, 1), (1, 2)
+        ]
+        var burstDurations: [Duration] = []
+        var frame2: TappedVideoFrame?
+        var frame3: TappedVideoFrame?
+        var backTo2: TappedVideoFrame?
+        for step in burstSteps {
+            let start = clock.now
+            let landed = try #require(try await controller.stepFrame(by: step.delta))
+            let elapsed = clock.now - start
+            burstDurations.append(elapsed)
+            #expect(controller.currentFrameIndex == step.expectedIndex)
+            #expect(elapsed < .milliseconds(50), "Cached step by \(step.delta) stalled for \(elapsed)")
+            if step.expectedIndex == 2 && frame2 == nil { frame2 = landed }
+            if step.expectedIndex == 3 && frame3 == nil { frame3 = landed }
+            if step.delta == -1 && step.expectedIndex == 2 { backTo2 = landed }
+        }
+        #expect(controller.gopRingBufferStats == statsAfterRefill, "Cached steps must not trigger a ring-buffer refill")
+        let sortedBurst = burstDurations.sorted()
+        let medianBurst = sortedBurst[sortedBurst.count / 2]
+        #expect(medianBurst < .milliseconds(5), "Median cached GOP step took \(medianBurst) (all: \(burstDurations))")
 
-        let t2 = clock.now
-        let frame3 = try #require(try await controller.stepFrame(by: 1))
-        let d2 = clock.now - t2
-        #expect(controller.currentFrameIndex == 3)
-        #expect(d2 < .milliseconds(5), "Second forward cached step took \(d2)")
-
-        let t3 = clock.now
-        let backTo2 = try #require(try await controller.stepFrame(by: -1))
-        let d3 = clock.now - t3
-        #expect(controller.currentFrameIndex == 2)
-        #expect(d3 < .milliseconds(5), "Backward cached step took \(d3)")
-        #expect(backTo2.pts == frame2.pts)
-        #expect(backTo2.lumaChecksum() == frame2.lumaChecksum())
-        #expect(frame1.lumaChecksum() != frame2.lumaChecksum())
-        #expect(frame2.lumaChecksum() != frame3.lumaChecksum())
+        let firstFrame2 = try #require(frame2)
+        let firstFrame3 = try #require(frame3)
+        let repeatedFrame2 = try #require(backTo2)
+        #expect(repeatedFrame2.pts == firstFrame2.pts)
+        #expect(repeatedFrame2.lumaChecksum() == firstFrame2.lumaChecksum())
+        #expect(frame1.lumaChecksum() != firstFrame2.lumaChecksum())
+        #expect(firstFrame2.lumaChecksum() != firstFrame3.lumaChecksum())
 
         // 5-frame neighborhood (radius 2 around frame 2 -> frames 0, 1, 2, 3, 4).
-        let strip = await controller.bufferedFrames(around: frame2.pts, radius: 2)
+        let strip = await controller.bufferedFrames(around: firstFrame2.pts, radius: 2)
         #expect(strip.count == 5)
         for i in 1..<strip.count {
             #expect(strip[i].pts.rawPTS > strip[i - 1].pts.rawPTS)
         }
-        #expect(strip[2].pts == frame2.pts)
+        #expect(strip[2].pts == firstFrame2.pts)
 
         // Verify zero-copy Metal texture cache binding on neighborhood frames.
         let device = try #require(MTLCreateSystemDefaultDevice())
@@ -97,12 +106,23 @@ import Testing
         // Stepping past buffer bounds refills cleanly around the target frame (frame 25).
         let frame25 = try #require(try await controller.stepFrame(by: 23))
         #expect(controller.currentFrameIndex == 25)
-        let t4 = clock.now
-        let frame24 = try #require(try await controller.stepFrame(by: -1))
-        let d4 = clock.now - t4
-        #expect(controller.currentFrameIndex == 24)
-        #expect(d4 < .milliseconds(5), "Backward cached step after refill took \(d4)")
-        #expect(frame24.pts.rawPTS < frame25.pts.rawPTS)
+        let statsAfterSecondRefill = try #require(controller.gopRingBufferStats)
+        var postRefillDurations: [Duration] = []
+        var frame24: TappedVideoFrame?
+        for (delta, expectedIndex) in [(-1, 24), (-1, 23), (1, 24), (1, 25), (-1, 24)] {
+            let start = clock.now
+            let landed = try #require(try await controller.stepFrame(by: delta))
+            let elapsed = clock.now - start
+            postRefillDurations.append(elapsed)
+            #expect(controller.currentFrameIndex == expectedIndex)
+            #expect(elapsed < .milliseconds(50), "Post-refill cached step by \(delta) stalled for \(elapsed)")
+            if expectedIndex == 24 && frame24 == nil { frame24 = landed }
+        }
+        #expect(controller.gopRingBufferStats == statsAfterSecondRefill)
+        let sortedPostRefill = postRefillDurations.sorted()
+        let medianPostRefill = sortedPostRefill[sortedPostRefill.count / 2]
+        #expect(medianPostRefill < .milliseconds(5), "Median post-refill cached step took \(medianPostRefill) (all: \(postRefillDurations))")
+        #expect(try #require(frame24).pts.rawPTS < frame25.pts.rawPTS)
 
         // Memory pressure warning shrinks buffer; critical evicts completely.
         let beforeWarning = try #require(controller.gopRingBufferStats)

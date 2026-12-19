@@ -1,12 +1,12 @@
 # Subtitles and Live ASS
 
-Show embedded subtitle tracks, hot-reload ASS scripts in memory, and measure what is on screen.
+Show embedded subtitle tracks, hot-reload ASS scripts in memory, inspect batch renders, and diff script revisions.
 
 ## Overview
 
 Each ``PsychoFrameController`` owns a private `libass` library and renderer. Embedded tracks (ASS and
-SSA, SRT, WebVTT, MP4 `mov_text`, Blu-ray PGS and DVD VobSub) and live scripts draw into an SDR overlay
-above the video, sized to the fitted picture, so crop, aspect, zoom and pan apply to both.
+SSA, SRT, WebVTT, MP4 `mov_text`, Blu-ray PGS, and DVD VobSub) and live scripts draw into an SDR overlay
+above the video, sized to the fitted picture, so crop, aspect, zoom, and pan apply to both.
 
 ### Embedded tracks
 
@@ -43,6 +43,21 @@ lists every region on screen. Each ``RenderedSubtitleRect`` carries video pixel 
 coordinates; ``ViewportGeometry/viewRect(for:in:)`` maps one into the viewport for safe-area and
 collision overlays.
 
+### Off-clock ASS batch inspection and visual diff
+
+Enable ``PsychoFrameCapability/assBatchInspection`` to run isolated off-clock `libass` analysis without
+a live playback controller:
+
+- ``PsychoFrameTools/inspectASS(_:)`` and ``PsychoFrameTools/inspectASSBatch(_:)`` accept an
+  ``ASSBatchInspectionRequest`` (script text or file, private ``ASSFontSource`` fonts, explicit or
+  script-derived ``ASSSampleTimes``, and optional video compositing). Each ``ASSInspectionSample``
+  reports per-event isolated bounds, composed bounds, visible contribution after occlusion,
+  ``ASSCanvasEdge`` clipping, three-tier ``ASSAttributionConfidence``, and ``ASSFontDiagnostic`` entries.
+- ``PsychoFrameTools/diffASSVisuals(_:)`` and ``PsychoFrameTools/compareASSVisuals(_:)`` compare
+  baseline and candidate scripts on a shared renderer using ``SubtitleVisualDiffRequest``, returning
+  ``SubtitleVisualDiffSample`` pixel deltas, connected changed regions, ``SubtitleVisualChangeKind``
+  classifications, layout vectors, and a streaming ``SubtitleVisualDiffReport``.
+
 ### HDR video
 
 Subtitle layers always use `CALayer.DynamicRange.standard` with a contents headroom of 1.0, so
@@ -55,5 +70,5 @@ reports the policy in effect.
 ### Diagnostics
 
 ``PsychoFrameController/subtitleDiagnostics()`` returns ``SubtitleEngineDiagnostics``: missing glyphs,
-selected and fallback fonts, parse counts and the script's ``ASSYCbCrMatrixHeader``. Compare the header
+selected and fallback fonts, parse counts, and the script's ``ASSYCbCrMatrixHeader``. Compare the header
 with ``ColorMetadata/expectedASSYCbCrMatrixHeader(width:height:)`` to catch matrix mismatches.

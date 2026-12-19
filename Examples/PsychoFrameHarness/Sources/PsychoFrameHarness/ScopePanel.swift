@@ -55,25 +55,32 @@ struct ScopePanel: View {
                 if let result { ScopePlot(scopes: result) }
             }
         }
-        .task(id: ObjectIdentifier(session.player)) {
+        .task(id: TaskKey(player: ObjectIdentifier(session.player), enabled: session.options.scopes, hasVideo: session.hasVideo)) {
             result = nil
+            message = ""
             guard session.options.scopes, session.hasVideo else { return }
             let player = session.player
             let engine = VideoScopeEngine(configuration: player.configuration)
-            var last: VideoScopeRequest?
-            var previous: RationalTime?
+            var last: SampleStamp?
             for await _ in player.clock.times(every: .milliseconds(100)) {
+                guard !Task.isCancelled else { return }
                 let request = VideoScopeRequest(kinds: [.pixelProbe, selected], point: session.cursor.point,
                                                 columns: 96, rows: 96, size: 128, colorOverride: player.colorOverride)
-                let pts = player.latestFrameMetadata?.pts
-                if request == last, pts != nil, pts == previous { continue }
+                let raw = player.clock.rawTime
+                let fallback = raw.isNumeric && raw.timescale > 0
+                    ? RationalTime(rawPTS: raw.value, timebase: Rational(1, raw.timescale)) : nil
+                let stamp = SampleStamp(
+                    request: request,
+                    pts: player.latestFrameMetadata?.pts ?? fallback,
+                    cropMode: player.viewportDisplayPolicy.cropMode
+                )
+                if stamp == last, stamp.pts != nil { continue }
                 do {
                     let sample = try await player.currentVideoScopes(request: request, using: engine)
                     try Task.checkCancellation()
                     result = sample
                     message = ""
-                    previous = pts
-                    last = request
+                    last = stamp
                 } catch {
                     if Task.isCancelled { return }
                     message = String(describing: error)
@@ -91,6 +98,18 @@ struct ScopePanel: View {
                 if session.comparison.follower != nil { Text("Detach B to probe the primary stage.") }
             }
         }
+    }
+
+    private struct TaskKey: Hashable {
+        let player: ObjectIdentifier
+        let enabled: Bool
+        let hasVideo: Bool
+    }
+
+    private struct SampleStamp: Hashable {
+        let request: VideoScopeRequest
+        let pts: RationalTime?
+        let cropMode: CropMode
     }
 
     private func row(_ title: String, _ v: SIMD3<Double>) -> some View {
