@@ -49,6 +49,8 @@ Runtime session policies (`ViewportDisplayPolicy`, `ViewportTransform` + `PlayRe
 - **Modern FFmpeg C APIs Only:** Target FFmpeg 8/9 non-deprecated C APIs. Do not introduce deprecated codec, channel-layout, or side-data APIs.
 - **License Allowlist:** Psycho Frame and its C bridge are MIT. Static vendor code may only be FFmpeg (GPL-3.0-or-later `gpl` flavor or LGPL-2.1-or-later `lgpl` flavor), dav1d (BSD-2-Clause), libass (ISC), FreeType (FTL option), FriBidi (LGPL-2.1-or-later), HarfBuzz (Old MIT), zimg (WTFPL), and, in the `gpl` flavor only, libdvdread and libdvdnav (GPL-2.0-or-later). Never bundle or download `libdvdcss` (runtime user install only), never `--enable-nonfree`, and update `THIRD_PARTY_LICENSES.md` in the same change as any dependency edit.
 
+- **M10A-2 opt-in exception:** Only `PsychoFramePlacebo` may use the separate arm64 `PsychoFramePlaceboDeps.xcframework`. Allow libplacebo (LGPL-2.1-or-later), xxHash (BSD-2-Clause), Mesa/KosmicKrisp (MIT), Vulkan-Loader, shaderc and SPIRV-Tools (Apache-2.0), Vulkan-Headers and SPIRV-Headers (Apache-2.0/MIT and permissive Khronos notices), glslang (BSD-2-Clause, BSD-3-Clause, MIT, Apache-2.0). Run `scripts/placebo-deps.sh` to package the static libraries with the prebuilt SDK loader and ICD. Keep these dependencies out of all playback products. Use `--placebo-spike` headlessly with no Vulkan environment overrides.
+
 ## 5. Verification Commands and Safety Rules
 
 - **Manifest integrity:** `swift package dump-package` (confirm clean parse and zero `Sparkle` or `ReelUI` dependency leakage).

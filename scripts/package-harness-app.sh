@@ -46,6 +46,13 @@ trap 'rm -rf "$stage"' EXIT
 contents="$stage/$name.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$bin" "$contents/MacOS/$name"
+framework=PsychoFramePlaceboDeps.framework
+mkdir -p "$contents/Frameworks" "$contents/Resources/vulkan/icd.d"
+ditto "$(dirname "$bin")/$framework" "$contents/Frameworks/$framework"
+install_name_tool -add_rpath '@executable_path/../Frameworks' "$contents/MacOS/$name"
+sed "s|../../../Frameworks/|../../../Frameworks/$framework/Frameworks/|" \
+    "$contents/Frameworks/$framework/Resources/vulkan/icd.d/libkosmickrisp_icd.json" \
+    > "$contents/Resources/vulkan/icd.d/libkosmickrisp_icd.json"
 printf 'APPL????' > "$contents/PkgInfo"
 
 # The icon source is 512 px, so the set stops at 512 (no upscaled 512@2x).
@@ -219,8 +226,8 @@ PLIST
 plutil -lint "$contents/Info.plist"
 
 # Ad-hoc seal the whole bundle (the linker signature covers only the executable).
-codesign --force --sign - --timestamp=none "$stage/$name.app"
-codesign --verify --strict "$stage/$name.app"
+codesign --force --deep -s - --timestamp=none "$stage/$name.app"
+codesign --verify --deep --strict "$stage/$name.app"
 
 rm -rf "$app"
 mv "$stage/$name.app" "$app"

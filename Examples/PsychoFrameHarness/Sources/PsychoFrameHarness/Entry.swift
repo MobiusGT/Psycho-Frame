@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 enum Entry {
     static let usage = "Usage: PsychoFrameHarness [--self-test | --smoke-test <media>] [--json <file>] | --snapshot <dir> | [<media>...]"
+        + " | --placebo-spike [--deband-hash-only]"
 
     static func main() {
         var args = Array(CommandLine.arguments.dropFirst())
@@ -18,6 +19,10 @@ enum Entry {
         Task {
             do {
                 let mode = args.removeFirst()
+                if mode == "--placebo-spike", args.isEmpty || args == ["--deband-hash-only"] {
+                    try await PlaceboSpike.run(hashOnly: !args.isEmpty)
+                    exit(0)
+                }
                 if mode == "--snapshot", args.count == 1 {
                     try await Snapshots.write(to: URL(filePath: args[0], directoryHint: .isDirectory))
                     exit(0)

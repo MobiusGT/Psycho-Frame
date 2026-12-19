@@ -17,16 +17,35 @@ if let release {
     deps = .binaryTarget(name: "PsychoFrameDeps", path: "vendor/PsychoFrameDeps.xcframework")
 }
 
+// Independent artifact for the local spike. Never add this to the playback graph.
+let placeboRelease: (tag: String, checksum: String)? = nil
+let placeboDeps: Target
+if let placeboRelease {
+    let base = "https://github.com/MobiusGT/Psycho-Frame/releases/download/\(placeboRelease.tag)"
+    placeboDeps = .binaryTarget(
+        name: "PsychoFramePlaceboDeps",
+        url: "\(base)/PsychoFramePlaceboDeps.xcframework.zip",
+        checksum: placeboRelease.checksum
+    )
+} else {
+    placeboDeps = .binaryTarget(name: "PsychoFramePlaceboDeps", path: "vendor/PsychoFramePlaceboDeps.xcframework")
+}
+
 let package = Package(
     name: "PsychoFrame",
     platforms: [.macOS(.v27)],
     products: [
+        .library(name: "PsychoFramePlacebo", targets: ["PsychoFramePlacebo"]),
         .library(name: "PsychoFrame", targets: ["PsychoFrame"]),
         .library(name: "ReelCore", targets: ["ReelCore"]),
         .library(name: "ReelEngine", targets: ["ReelEngine"]),
     ],
     targets: [
         deps,
+        placeboDeps,
+        .target(name: "CPsychoFramePlacebo", dependencies: ["PsychoFramePlaceboDeps"]),
+        .target(name: "PsychoFramePlacebo", dependencies: ["CPsychoFramePlacebo"]),
+        .testTarget(name: "PsychoFramePlaceboTests", dependencies: ["PsychoFramePlacebo"]),
         .target(name: "ReelCore"),
         // Objective-C exception guards for AVFoundation (Swift cannot catch NSException).
         .target(name: "ReelObjCSupport"),

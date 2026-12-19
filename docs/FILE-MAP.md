@@ -36,8 +36,14 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | PsychoFrame | `Sources/PsychoFrame/BDMVTypes.swift`, `BDMVSourceProvider.swift`, `BDMVSelection.swift` | `BDMVCatalog`, MPLS/CLPI parsers, `FolderBDMVSourceProvider`, `selectingPlaylist`, `catalogBDMV` |
 | PsychoFrame | `Sources/PsychoFrame/BDMVPlaylistExporter.swift` | `exportBDMVPlaylistLossless` (MKV, LPCM rewrap, PGS merge); format notes in `docs/reference/bdmv.md` |
 | DocC | `Sources/PsychoFrame/PsychoFrame.docc/` | Landing `PsychoFrame.md`, controller topics and four articles; every public symbol has `///` docs |
+| Placebo | `Package.swift` | Local M10A-2 product only. SwiftPM 6.4.2 requires the binary even for a core-only consumer. Move to a companion package before v0.3.0. |
+| Placebo | `Sources/CPsychoFramePlacebo/Spike.c`, `Sources/CPsychoFramePlacebo/include/CPsychoFramePlacebo.h` | Private Vulkan instance, libplacebo dispatch, staging, formats and timing |
+| Placebo | `Sources/PsychoFramePlacebo/PlaceboSpikeRenderer.swift`, `RampProof.swift` | Isolated actor, Sendable samples, precision controls, Metal and PNG proof |
+| Placebo | `scripts/placebo-deps.sh`, `scripts/package-placebo-xcframework.sh` | Local SDK extraction and separate native framework |
+| Tests | `Tests/PsychoFramePlaceboTests/PlaceboSpikeTests.swift` | Synthetic GPU checks including a child-process digest |
+| Harness | `Examples/PsychoFrameHarness/Sources/PsychoFrameHarness/PlaceboSpike.swift` | Headless `--placebo-spike`, `--deband-hash-only` |
 | Harness | `Examples/PsychoFrameHarness/Package.swift`, `.swiftlint.yml` | Separate package (testing and inspection only), child lint config; root manifest never references it |
-| Harness | `.../Sources/PsychoFrameHarness/Entry.swift` | `Entry.main`: `--self-test`, `--smoke-test`, `--snapshot`, else the window |
+| Harness | `.../Sources/PsychoFrameHarness/Entry.swift` | `Entry.main`: `--self-test`, `--smoke-test`, `--snapshot`, `--placebo-spike`, else the window |
 | Harness | `.../Sources/PsychoFrameHarness/HarnessApp.swift` | `HarnessApp`, `HarnessDelegate` (Open With, About), `HarnessCommands` menus |
 | Harness | `.../Sources/PsychoFrameHarness/Session.swift` | `Session`, `EngineOptions`, `InspectorTab`, DVD title and BDMV playlist, angle and export |
 | Harness | `.../Sources/PsychoFrameHarness/Workspace.swift`, `TopBar.swift`, `TransportBar.swift` | Stage (double-click full screen, drag pan), `Guides`, `HarnessGlass`, `TopBar`, `TransportBar`, leaf `ClockReadout` and `Playhead` |
