@@ -8,6 +8,7 @@
 - `SourceTransformTests.swift`, `FrameExtractorTests.swift` - Synthetic H.264 I_PCM clips, rational timing, 10-bit IVTC, batch work, zscale and visual references
 - `DualMetalTapTests.swift`, `HybridDecodeTests.swift` - Metal plane layout, capability gate, raw refinement and supersession
 - `ComparisonSyncTests.swift`, `FrameMetricsTests.swift` - Offset mapping, stale pair rejection, indexed dual transport and analytical metrics
+- `AlignmentSolverTests.swift` - Swift AVC/PCM movies, luma windows, FFT shift and drift, held cels, edits, fallback and manual spans
 - `TimecodeTests.swift`, `PacketIndexExtensionTests.swift` - Exact timecode labels, offsets and demux timestamp fallbacks
 - `ColorAndDolbyVisionTests.swift`, `SoftwareFrameAndIdentityTests.swift` - Synthetic HDR side data, still inputs, provenance, planes, capability gates and shared eviction
 - `PCMExtractionTests.swift` - PCM fixtures, sample alignment, resampling, stream parity and cancellation

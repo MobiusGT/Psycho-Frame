@@ -22,6 +22,8 @@
 - `FrameExtractor.swift`, `FrameCapture.swift` - Pull-based off-clock batches, GOP seeking, shared index, libdav1d film grain and cancellation
 - `MetalFrameTap.swift`, `TappedVideoFrame.swift`, `PlaybackTelemetry.swift` - `TappedFrameDescriptor`, `TappedMetalFrame`, video queue, native texture ownership and `DecoderPolicy.hardwarePlayRawPause` refinement
 - `TimelineAlignment.swift`, `PlaybackComparison.swift` - `ComparisonOffset`, `TimelineAlignment`, `AlignmentSegment`, frame matching, `ReferenceComparisonPairer`, `stepBoth` and `seekBoth`
+- `AlignmentProbes.swift` - Indexed, off-clock Y-plane windows with `extractLumaThumbnails` and `LumaThumbnail`
+- `AlignmentSolver.swift`, `TimelineAlignment.swift` - `solveAlignment`, `resolveAlignmentSpan`, FFT speed search, visual sequence matching, options, anchors and diagnostics
 - `FrameMetrics.swift` - `FrameMetricResult`, vDSP domain conversions, sample-weighted PSNR and global SSIM
 - `VisualScanner.swift` - Single-pass scene cuts, gradient and Sobel signatures and active area estimates
 - `Timecode.swift` - `RationalFrameRate`, `Timecode`, SMPTE drop-frame and container offsets
