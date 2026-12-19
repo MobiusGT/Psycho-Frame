@@ -105,10 +105,10 @@ private struct ClockReadout: View {
     private func readout(duration: Double?, fps: String?, exact: Bool) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
-                Text(Timecode.format(mock ? 1.48 : seconds))
+                Text(ClockLabel.format(mock ? 1.48 : seconds))
                     .font(.body.monospacedDigit().weight(.medium))
                 if let duration {
-                    Text("/ \(Timecode.format(duration))")
+                    Text("/ \(ClockLabel.format(duration))")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
@@ -139,7 +139,7 @@ private struct TickKey: Hashable {
     let playing: Bool
 }
 
-enum Timecode {
+enum ClockLabel {
     static func format(_ seconds: Double) -> String {
         let clamped = seconds.isFinite ? max(0, seconds) : 0
         let ms = Int((clamped * 1_000.0).rounded())
@@ -262,7 +262,7 @@ private struct Scrubber: View {
         .hoverHelp(.scrubber, edge: .top, gap: 40)
         .accessibilityElement()
         .accessibilityLabel("Timeline")
-        .accessibilityValue(Timecode.format(duration))
+        .accessibilityValue(ClockLabel.format(duration))
     }
 }
 
@@ -334,7 +334,7 @@ private struct HoverPreview: View {
 
     var body: some View {
         VStack(spacing: 1) {
-            Text(Timecode.format(seconds)).font(.caption.monospacedDigit().weight(.medium))
+            Text(ClockLabel.format(seconds)).font(.caption.monospacedDigit().weight(.medium))
             if let chapter { Text(chapter).font(.caption2).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 8)

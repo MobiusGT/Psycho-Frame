@@ -35,6 +35,7 @@ struct Workspace: View {
         .alert("PsychoFrame error", isPresented: Binding(get: { session.error != nil }, set: { if !$0 { session.error = nil } })) {
             Button("OK") { session.error = nil }
         } message: { Text(session.error ?? "") }
+        .sheet(isPresented: $session.showJump) { JumpSheet(session: session) }
         .sheet(isPresented: Binding(get: { session.capture != nil }, set: { if !$0 { session.capture = nil } })) {
             if let image = session.capture { CaptureSheet(image: image) { session.capture = nil } }
         }
@@ -129,13 +130,18 @@ private struct Picture: View {
             if session.mock && session.loaded {
                 SampleFrame(session: session)
             } else if !session.mock {
-                PsychoFrameViewport(controller: session.player) { content = $0 }
+                if let follower = session.comparison.follower {
+                    ComparisonStage(session: session, follower: follower)
+                } else {
+                    PsychoFrameViewport(controller: session.player) { content = $0 }
+                }
             }
             if !session.loaded {
                 EmptyStage(session: session)
             } else if !session.hasVideo {
                 ContentUnavailableView(session.filename, systemImage: "waveform", description: Text("Audio only"))
-            } else if !session.mock {
+            } else if !session.mock && session.comparison.follower == nil {
+                if probing { ProbeOverlay(cursor: session.cursor, rect: content) }
                 SubtitleGuidesOverlay(player: session.player, rect: content, showBoxes: session.boxes,
                                       showSafe: session.guides, scale: scale)
             }
@@ -146,10 +152,13 @@ private struct Picture: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { session.stageSize = $0 }
         // Only the picture: the transport, top bar and inspector sit outside this view, and the
         // empty stage buttons are not shown while the gestures are enabled.
-        .gesture(stageGesture, isEnabled: interactive)
+        .onChange(of: session.player.viewportDisplayPolicy) { session.clampPan() }
+        .gesture(stageGesture, isEnabled: interactive && !probing && session.comparison.follower == nil)
         // Beside the clicks and the drag, so a pinch never waits for them to fail or delays them.
         .simultaneousGesture(pinchGesture, isEnabled: interactive)
     }
+
+    private var probing: Bool { session.showInspector && session.workbench == .scopes && session.options.scopes }
 
     private var interactive: Bool { !session.mock && session.loaded && session.hasVideo }
 

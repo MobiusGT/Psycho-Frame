@@ -7,6 +7,28 @@ struct Inspector: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            Picker("Workbench", selection: $session.workbench) {
+                ForEach(Workbench.allCases, id: \.self) { item in
+                    Label(item.rawValue, systemImage: item.icon).tag(item)
+                }
+            }
+            .labelsHidden().pickerStyle(.segmented).labelStyle(.iconOnly)
+            .padding(.horizontal, 14).padding(.top, 12)
+            .hoverHelp(.workbench)
+            if session.workbench == .inspect {
+                inspect
+            } else {
+                WorkbenchPane(session: session)
+                    .formStyle(.grouped)
+                    .disabled(session.busy || session.loading)
+            }
+        }
+        .controlSize(.small)
+        .harnessGlass(in: .rect(cornerRadius: 20))
+    }
+
+    private var inspect: some View {
+        VStack(spacing: 0) {
             HStack(spacing: 8) {
                 PillPicker(label: "Inspector section", selection: $session.tab,
                            options: InspectorTab.allCases.map { PillOption($0, $0.title, .tab($0)) })
@@ -26,8 +48,6 @@ struct Inspector: View {
             .formStyle(.grouped)
             .disabled(session.busy || session.loading)
         }
-        .controlSize(.small)
-        .harnessGlass(in: .rect(cornerRadius: 20))
     }
 }
 
@@ -70,6 +90,12 @@ private struct PicturePane: View {
                     PillOption(DecoderPolicy.automatic, "Automatic", .decoderAutomatic),
                     PillOption(DecoderPolicy.forceSoftwareRaw, "Raw Software", .decoderRaw),
                 ])
+                Toggle("Hardware play, raw pause", isOn: Binding(get: { session.options.decoder == .hardwarePlayRawPause }, set: { on in
+                    var options = session.options
+                    options.decoder = on ? .hardwarePlayRawPause : .automatic
+                    session.configure(options)
+                })).hoverHelp(.hybrid)
+                Toggle("AV1 film grain", isOn: session.option(\.grain)).hoverHelp(.grain)
                 PillRow(label: "Deinterlace", selection: Binding(get: { player.deinterlaceMode == .automatic }, set: { on in
                     if on != (player.deinterlaceMode == .automatic) { session.toggleDeinterlace() }
                 }), options: [
@@ -107,24 +133,17 @@ private struct PicturePane: View {
             Section {
                 LabeledContent("Zoom") {
                     HStack(spacing: 8) {
-                        Slider(value: $player.viewportTransform.zoom, in: 1...Session.maxZoom, step: Session.zoomStep)
+                        Slider(value: Binding(get: { player.viewportTransform.zoom }, set: {
+                            player.viewportTransform = session.stageZoom.zoomed(player.viewportTransform, to: $0)
+                        }), in: 1...Session.maxZoom, step: Session.zoomStep)
                         Text("\(Int((player.viewportTransform.zoom * 100).rounded()))%")
                             .monospacedDigit()
                             .frame(width: 40, alignment: .trailing)
                     }
                 }
                 .hoverHelp(.zoom)
-                let size = player.videoContentRect.size
-                Slider(value: $player.viewportTransform.pan.x, in: -max(1, size.width / 2)...max(1, size.width / 2)) {
-                    Text("Pan X")
-                }
-                .disabled(player.viewportTransform.zoom <= 1)
-                .hoverHelp(.panX)
-                Slider(value: $player.viewportTransform.pan.y, in: -max(1, size.height / 2)...max(1, size.height / 2)) {
-                    Text("Pan Y")
-                }
-                .disabled(player.viewportTransform.zoom <= 1)
-                .hoverHelp(.panY)
+                panSlider("Pan X", horizontal: true, value: $player.viewportTransform.pan.x).hoverHelp(.panX)
+                panSlider("Pan Y", horizontal: false, value: $player.viewportTransform.pan.y).hoverHelp(.panY)
             } header: {
                 HStack {
                     Text("Zoom")
@@ -135,8 +154,17 @@ private struct PicturePane: View {
                         .hoverHelp(.zoomReset)
                 }
             }
+            if session.loaded && !session.mock { HDRDetails(session: session) }
             ColorSection(player: player)
                 .disabled(!session.loaded)
+        }
+    }
+
+    @ViewBuilder private func panSlider(_ label: String, horizontal: Bool, value: Binding<CGFloat>) -> some View {
+        if let range = session.stageZoom.sliderRange(horizontal: horizontal, zoom: player.viewportTransform.zoom) {
+            Slider(value: value, in: range) { Text(label) }
+        } else {
+            LabeledContent(label, value: "Centered").foregroundStyle(.secondary)
         }
     }
 
@@ -178,6 +206,18 @@ private struct ColorSection: View {
                 PillOption(ColorMetadata.Range.limited, "Limited", .rangeLimited),
                 PillOption(ColorMetadata.Range.full, "Full", .rangeFull),
             ])
+            Picker("Chroma siting", selection: field(\.chromaLocation)) {
+                Text("Auto").tag(ChromaLocation?.none)
+                ForEach([ChromaLocation.left, .center, .topLeft, .top, .bottomLeft, .bottom], id: \.self) {
+                    Text($0.rawValue).tag(Optional($0))
+                }
+            }.hoverHelp(.chroma)
+            Picker("Field order", selection: field(\.fieldOrder)) {
+                Text("Auto").tag(VideoFieldOrder?.none)
+                ForEach([VideoFieldOrder.progressive, .topCodedFirst, .bottomCodedFirst, .topDisplayedFirst, .bottomDisplayedFirst], id: \.self) {
+                    Text($0.rawValue).tag(Optional($0))
+                }
+            }.hoverHelp(.fields)
             Footnote("Overrides change only how frames are converted for display. Nothing is re-encoded.")
         } header: {
             HStack {
@@ -363,7 +403,7 @@ private struct DVDBrowser: View {
             Section("Title") {
                 Picker("Title", selection: Binding(get: { title.id }, set: { session.selectTitle($0) })) {
                     ForEach(catalog.titles) { item in
-                        Text("Title \(item.id)  ·  \(Timecode.short(item.duration.milliseconds / 1_000))")
+                        Text("Title \(item.id)  ·  \(ClockLabel.short(item.duration.milliseconds / 1_000))")
                             .tag(item.id)
                             .disabled(item.isStub)
                     }
@@ -403,7 +443,7 @@ private struct BDMVBrowser: View {
             Section("Playlist") {
                 Picker("Playlist", selection: Binding(get: { playlist.playlistID }, set: { session.selectPlaylist($0) })) {
                     ForEach(choices) { item in
-                        Text("\(item.fileName)  ·  \(Timecode.short(item.duration.milliseconds / 1_000))").tag(item.playlistID)
+                        Text("\(item.fileName)  ·  \(ClockLabel.short(item.duration.milliseconds / 1_000))").tag(item.playlistID)
                     }
                 }
                 .hoverHelp(.bdmvPlaylist)
@@ -422,14 +462,14 @@ private struct BDMVBrowser: View {
                 ForEach(playlist.playItems) { item in
                     let clip = item.angleClipIDs.indices.contains(session.angle - 1) ? item.angleClipIDs[session.angle - 1] : item.clipID
                     let start = item.startTime.milliseconds / 1_000
-                    let range = "\(Timecode.format(Double(item.inTime) / 45_000)) to \(Timecode.format(Double(item.outTime) / 45_000))"
+                    let range = "\(ClockLabel.format(Double(item.inTime) / 45_000)) to \(ClockLabel.format(Double(item.outTime) / 45_000))"
                     Button {
                         session.seek(toSeconds: start)
                     } label: {
                         HStack {
                             Text("\(item.index + 1)  ·  \(clip).m2ts")
                             Spacer()
-                            Text(Timecode.short(start)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(ClockLabel.short(start)).monospacedDigit().foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
                     }
@@ -447,7 +487,7 @@ private struct BDMVBrowser: View {
     }
 }
 
-private struct ChapterSection: View {
+struct ChapterSection: View {
     let session: Session
 
     var body: some View {
@@ -459,12 +499,12 @@ private struct ChapterSection: View {
                     HStack {
                         Text(chapter.title)
                         Spacer()
-                        Text(Timecode.short(chapter.seconds)).monospacedDigit().foregroundStyle(.secondary)
+                        Text(ClockLabel.short(chapter.seconds)).monospacedDigit().foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .hoverHelp(.chapter(chapter.id, at: Timecode.short(chapter.seconds)))
+                .hoverHelp(.chapter(chapter.id, at: ClockLabel.short(chapter.seconds)))
             }
         }
     }
@@ -509,7 +549,7 @@ private struct DiscExportSection: View {
     }
 }
 
-extension Timecode {
+extension ClockLabel {
     static func short(_ seconds: Double) -> String {
         let total = Int(max(0, seconds.isFinite ? seconds : 0).rounded())
         return String(format: "%d:%02d:%02d", total / 3_600, total / 60 % 60, total % 60)

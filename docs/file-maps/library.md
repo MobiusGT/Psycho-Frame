@@ -24,6 +24,7 @@
 - `HDRColorMath.swift` - Shared PQ, HLG, BT.2390, RGB primary conversions, packed and planar sample access
 - `StillImageDecoder.swift` - Bounded ImageIO and PNG decode, profile, gain map, EXIF and owned frame conversion
 - `HDRStillExporter.swift` - Opt-in PNG Third Edition encoder, shared cICP, mDCV and cLLI coding
+- `VideoScopes.swift` - Opt-in `VideoScopeEngine`, native Metal and software measurements, live controller sampling and six selectable scope outputs
 - `HDRColorSampler.swift`, `PsychoFrameController.swift` - Display coordinates, region averages, off-clock and current frame color sampling
 - `SourceTransform.swift`, `VideoFilterPipeline.swift` - Rational retiming, bwdif, split high-depth fieldmatch, decimation, zscale and source field tracing
 - `FrameExtractor.swift`, `FrameCapture.swift` - Pull-based off-clock batches, GOP seeking, shared index, libdav1d film grain and cancellation

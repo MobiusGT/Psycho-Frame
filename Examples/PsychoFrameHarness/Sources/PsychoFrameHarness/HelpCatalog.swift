@@ -240,3 +240,17 @@ extension HoverTip {
     static let selfTest = HoverTip("Run Automated Self-Test",
         "Generates synthetic media and checks decoding, seeking, stepping, subtitles, DVD and Blu-ray support. Progress shows below.")
 }
+
+extension HoverTip {
+    static let workbench = HoverTip("Workbench", "Switch between the inspector, timeline, A/B comparison, live scopes and off-clock tools.")
+    static let hybrid = HoverTip("Hybrid decode", "Play in hardware and refine paused frames in software when supported.")
+    static let grain = HoverTip("AV1 film grain", "Apply synthesized grain during native software frame extraction.")
+    static let chroma = HoverTip("Chroma siting", "Change the position of chroma samples relative to luma.")
+    static let fields = HoverTip("Field order", "Override the coded or displayed field order for inspection.")
+    static let jump = HoverTip("Go to frame", shortcut: PlayerShortcut.jump.display, "Jump by zero-based ordinal or SMPTE label.")
+    static let packets = HoverTip("Packet sizes", "Select a bar to seek. Each bar represents one picture in presentation order.")
+    static let scopes = HoverTip("Live scopes", "Measure the cropped source. Move over the picture to probe it and click to lock the point.")
+    static let compare = HoverTip("Comparison source", "Attach a silent follower to the leader clock. Use the transport to step both.")
+    static let align = HoverTip("Auto-align", "Estimate the offset and drift from audio and picture probes.")
+    static let tools = HoverTip("Off-clock tools", "Scan or export on an independent cursor. Cancel stops the active job.")
+}

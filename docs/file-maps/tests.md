@@ -20,6 +20,7 @@
 - `ColorAndDolbyVisionTests.swift`, `SoftwareFrameAndIdentityTests.swift` - Synthetic HDR side data, still inputs, provenance, planes, capability gates and shared eviction
 - `StillDecodingTests.swift` - ImageIO PNG, ICC, HEIF, orientation, alpha and malformed image checks
 - `HDRStillExportTests.swift` - Independent PNG chunk, CRC, depth, HDR metadata and quantization checks
+- `VideoScopesTests.swift` - Capability gate, flat fields, primaries, crop, HDR reference signals, Metal parity and frame lifetime
 - `HDRColorSamplerTests.swift` - PQ, HLG, BT.2390, region and geometry references, synthetic MP4 and controller sampling
 - `PCMExtractionTests.swift` - PCM fixtures, sample alignment, resampling, stream parity and cancellation
 - `AudioQCTests.swift` - Analytical loudness, gating, true peak, layout and channel diagnostics

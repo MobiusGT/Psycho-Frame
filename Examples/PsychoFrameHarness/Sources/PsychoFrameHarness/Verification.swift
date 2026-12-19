@@ -33,17 +33,20 @@ struct Report: Encodable {
 extension PsychoFrameConfiguration {
     static func harness(decoder: DecoderPolicy, audio: Bool = false, burst: Bool = false,
                         peaks: Bool = false, indexPackets: Bool = true,
-                        subtitlePolicy: EmbeddedSubtitlePolicy = .off) -> Self {
+                        options: EngineOptions = .init(), subtitlePolicy: EmbeddedSubtitlePolicy = .off) -> Self {
         var features: Set<PsychoFrameCapability> = [
             .frameTap, .gopRingBuffer, .pipelineTelemetry, .frameTelemetry,
             .inMemoryLibassHotReload, .subtitleBoundingRects, .offClockFrameCapture,
             .boundedRangePlayback, .externalAudioSync, .videoTSCatalog, .bdmvCatalog
         ]
+        if options.scopes { features.insert(.videoScopes) }
+        if options.indexed { features.formUnion([.clockSync, .sourceSwap, .autoAlignment]) }
+        if decoder == .hardwarePlayRawPause { features.insert(.dualSourceMetalTap) }
         if indexPackets { features.insert(.packetIndex) }
         if burst { features.insert(.frameStepAudioBurst) }
         if peaks { features.insert(.exactPTSAudioPeaks) }
         return .init(enabledCapabilities: features, decoderPolicy: decoder, audioOutputEnabled: audio,
-                     embeddedSubtitlePolicy: subtitlePolicy)
+                     embeddedSubtitlePolicy: subtitlePolicy, av1FilmGrainPolicy: options.grain ? .apply : .bypass)
     }
 }
 
@@ -158,6 +161,7 @@ final class Verification {
         let file = folder.appending(path: "grid.mkv")
         let probe = try await PsychoFrameTools.probe(.file(file))
         try verify(probe.pixelCrop.left == 8 && probe.codecName == "h264")
+        try workbenchChecks()
         hoverPlacement()
         try await inspect(file, player)
         try await transport(player)
@@ -367,6 +371,23 @@ final class Verification {
         try verify(failed.isEmpty, failed.isEmpty
                    ? "400% and 100% clamps, pan 320, -180 at 150%, \(ticks.count) unzoom ticks, 5 invalid inputs"
                    : "Failed: " + failed.joined(separator: ", "))
+    }
+
+    private func workbenchChecks() throws {
+        stage = "Pan slider bounds and stage resize"
+        let fit = CGSize(width: 400, height: 200)
+        let zoom = StageZoom(fitted: fit, stage: CGSize(width: 400, height: 400))
+        try verify(zoom.sliderRange(horizontal: true, zoom: 2) == -200...200
+                   && zoom.sliderRange(horizontal: false, zoom: 2) == nil
+                   && zoom.clampedPan(CGPoint(x: -500, y: 80), at: 2) == CGPoint(x: -200, y: 0))
+        stage = "Indexed workbench and scope gates"
+        let config = Session.interactiveConfiguration(.init(scopes: true, indexed: true, grain: false))
+        try verify(config.isEnabled(.videoScopes) && config.isEnabled(.packetIndex) && config.isEnabled(.clockSync)
+                   && config.av1FilmGrainPolicy == .bypass && !Session.interactiveConfiguration().isEnabled(.videoScopes))
+        stage = "Frame ordinal, SMPTE and wipe mapping"
+        try verify(JumpSheet.ordinal("42", rate: .fps25) == 42 && JumpSheet.ordinal("00:00:02:01", rate: .fps25) == 51
+                   && JumpSheet.ordinal("-1", rate: .fps25) == nil && ComparisonState.divider(900, width: 400) == 1
+                   && PlayerShortcut.match(characters: "j", flags: []) == .jump)
     }
 
     private func hdrOutput(_ player: PsychoFrameController) async throws {

@@ -8,7 +8,7 @@ enum PlayerShortcut: CaseIterable {
     case seekBackward, seekForward, nudgeBackward, nudgeForward, previousKeyframe, nextKeyframe
     case slower, faster, normalSpeed
     case volumeUp, volumeDown, mute, subtitles
-    case cycleCrop, deinterlace, overlays
+    case cycleCrop, deinterlace, overlays, jump
 
     var title: String {
         switch self {
@@ -30,6 +30,7 @@ enum PlayerShortcut: CaseIterable {
         case .subtitles: "Show or Hide Subtitles"
         case .cycleCrop: "Cycle Crop Mode"
         case .deinterlace: "Toggle Deinterlace"
+        case .jump: "Go to Frame or Timecode…"
         case .overlays: "Safe Area and Subtitle Bounds"
         }
     }
@@ -50,6 +51,7 @@ enum PlayerShortcut: CaseIterable {
         case .subtitles: "s"
         case .cycleCrop: "c"
         case .deinterlace: "d"
+        case .jump: "j"
         case .overlays: "g"
         }
     }
@@ -90,7 +92,7 @@ enum PlayerShortcut: CaseIterable {
 
     @MainActor
     func perform(on session: Session) {
-        guard !session.testing, session.capture == nil, session.error == nil,
+        guard !session.testing, !session.showJump, session.capture == nil, session.error == nil,
               !needsMedia || (session.loaded && !session.loading && !session.busy && !session.mock) else { return }
         switch self {
         case .playPause: session.togglePlayPause()
@@ -111,6 +113,7 @@ enum PlayerShortcut: CaseIterable {
         case .subtitles: session.toggleSubtitles()
         case .cycleCrop: session.cycleCrop()
         case .deinterlace: session.toggleDeinterlace()
+        case .jump: session.jump()
         case .overlays: session.toggleOverlays()
         }
     }

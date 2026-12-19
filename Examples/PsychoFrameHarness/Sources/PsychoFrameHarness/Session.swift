@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 /// Engine features that need a fresh controller when they change.
 struct EngineOptions: Hashable {
     var decoder: DecoderPolicy = .automatic
+    var scopes = false
+    var indexed = false
+    var grain = true
     var stepAudio = false
     /// Exact-PTS peaks decode the whole active audio track in the background, so they stay opt-in.
     var waveform = false
@@ -65,6 +68,11 @@ final class Session {
     private var loadTask: Task<Void, Never>?
     var loading: Bool { loadTask != nil }
     var acceptsMedia: Bool { !busy && !testing }
+    var workbench = Workbench.inspect
+    var showJump = false
+    let comparison = ComparisonState()
+    let cursor = ProbeCursor()
+    let jobs = ToolJobs()
     var showInspector = true
     var tab = InspectorTab.picture
     var guides = false
@@ -82,7 +90,16 @@ final class Session {
     private(set) var flash: Flash?
     private(set) var exportProgress: Double?
     /// The picture area in points, reported by the stage. Pan limits depend on it.
-    @ObservationIgnored var stageSize = CGSize.zero
+    var stageSize = CGSize.zero {
+        didSet { clampPan() }
+    }
+
+    func clampPan() {
+        guard stageSize.width > 0, stageSize.height > 0 else { return }
+        let old = player.viewportTransform
+        let pan = stageZoom.clampedPan(old.pan, at: old.zoom)
+        if pan != old.pan { player.viewportTransform.pan = pan }
+    }
     let mock: Bool
     private let mockEmpty: Bool
     @ObservationIgnored private var transportTask: Task<Void, Never>?
@@ -95,7 +112,7 @@ final class Session {
 
     static func interactiveConfiguration(_ options: EngineOptions = .init()) -> PsychoFrameConfiguration {
         .harness(decoder: options.decoder, audio: true, burst: options.stepAudio, peaks: options.waveform,
-                 indexPackets: false, subtitlePolicy: .respectDefaultFlags)
+                 indexPackets: options.indexed, options: options, subtitlePolicy: .respectDefaultFlags)
     }
 
     init(mock: Bool = false, inspecting: Bool = false, empty: Bool = false) {
@@ -116,6 +133,13 @@ final class Session {
     var loaded: Bool { mock ? !mockEmpty : player.mediaInfo != nil }
     var hasVideo: Bool { mock ? !mockEmpty : player.mediaInfo?.videoStreamIndex != nil }
     var source: MediaSource? { selection?.source }
+    var selectedSource: MediaSource? {
+        switch source {
+        case .dvdTitle(let folder, let title, _): .dvdTitle(folderURL: folder, titleIndex: title, angle: angle)
+        case .bdmvPlaylist(let folder, let id, _): .bdmvPlaylist(folderURL: folder, playlistID: id, angle: angle)
+        default: source
+        }
+    }
     var catalog: DVDCatalog? { selection?.catalog }
     var titles: [DVDTitleInfo] { catalog?.titles ?? [] }
     var currentTitle: DVDTitleInfo? {
@@ -220,7 +244,10 @@ final class Session {
     func stepFrames(_ delta: Int) {
         guard loaded else { return }
         show(delta > 0 ? "+\(delta) frame" : "\(delta) frame", symbol: delta > 0 ? "forward.frame.fill" : "backward.frame.fill")
-        runTransport { _ = try await self.player.stepFrame(by: delta) }
+        runTransport {
+            if self.comparison.follower != nil { try await self.player.stepBoth(delta: delta) }
+            else { _ = try await self.player.stepFrame(by: delta) }
+        }
     }
 
     func jumpSeconds(_ delta: Double) {
@@ -238,7 +265,9 @@ final class Session {
 
     func seek(toSeconds seconds: Double) {
         runTransport {
-            try await self.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1_000_000), exact: true)
+            let time = CMTime(seconds: seconds, preferredTimescale: 1_000_000)
+            if self.comparison.follower != nil { try await self.player.seekBoth(to: time, exact: false) }
+            else { try await self.player.seek(to: time, exact: true) }
         }
     }
 
@@ -283,6 +312,7 @@ final class Session {
     }
 
     func commitSeek(toSeconds seconds: Double) {
+        if comparison.follower != nil { seek(toSeconds: seconds); return }
         guard !mock, loaded, acceptsMedia, !loading else { return }
         transportTask?.cancel()
         transportTask = nil
@@ -488,6 +518,8 @@ final class Session {
     }
 
     func close() {
+        jobs.cancel()
+        comparison.detach(from: player)
         loadTask?.cancel()
         loadTask = nil
         selection = nil
@@ -516,6 +548,19 @@ final class Session {
     func previewDisc(_ selection: ResolvedMediaSelection) {
         guard mock else { return }
         self.selection = selection
+    }
+
+    func option(_ key: WritableKeyPath<EngineOptions, Bool>) -> Binding<Bool> {
+        Binding(get: { self.options[keyPath: key] }, set: { value in
+            var next = self.options
+            next[keyPath: key] = value
+            self.configure(next)
+        })
+    }
+
+    func jump() {
+        if !options.indexed { option(\.indexed).wrappedValue = true }
+        showJump = true
     }
 
     func configure(_ options: EngineOptions) {
@@ -590,6 +635,9 @@ final class Session {
         self.selection = selection
         self.angle = angle
         self.options = options
+        jobs.cancel()
+        if changedMedia { comparison.detach(from: previous) }
+        else { comparison.relink(from: previous, to: next) }
         player = next
         await previous.teardown()
         if changedMedia { refreshChapters() }
@@ -697,6 +745,12 @@ struct StageZoom {
         guard fitted.width > 0, fitted.height > 0, stage.width > 0, stage.height > 0 else { return .zero }
         return CGSize(width: max(0, (fitted.width * zoom - stage.width) / 2),
                       height: max(0, (fitted.height * zoom - stage.height) / 2))
+    }
+
+    func sliderRange(horizontal: Bool, zoom: Double) -> ClosedRange<CGFloat>? {
+        let limit = panLimit(at: zoom)
+        let bound = horizontal ? limit.width : limit.height
+        return zoom > 1 && bound > 0 ? -bound...bound : nil
     }
 
     /// `pan` held inside the limit at `zoom`, and always centered at 100%.

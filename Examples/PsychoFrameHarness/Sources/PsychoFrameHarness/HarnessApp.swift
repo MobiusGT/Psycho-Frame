@@ -123,7 +123,7 @@ struct HarnessCommands: Commands {
             Divider()
             transport(.seekBackward, .seekForward, .nudgeBackward, .nudgeForward)
             Divider()
-            transport(.previousKeyframe, .nextKeyframe)
+            transport(.previousKeyframe, .nextKeyframe, .jump)
             Divider()
             transport(.slower, .faster, .normalSpeed)
             Divider()
@@ -134,7 +134,7 @@ struct HarnessCommands: Commands {
     /// Also false behind a sheet or alert, so single-key equivalents cannot act behind it.
     private var transportReady: Bool {
         session.loaded && !session.loading && !session.testing && !session.mock
-            && session.capture == nil && session.error == nil
+            && !session.showJump && session.capture == nil && session.error == nil
     }
 
     private func item(_ shortcut: PlayerShortcut) -> some View {
