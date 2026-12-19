@@ -61,10 +61,11 @@ struct AudioReader {
     }
 
     func scan(_ visit: (DecodedAudioBuffer) throws -> Bool) throws {
+        var priming = PCMPriming()
         while let packet = try reader.readPacket() {
             try Task.checkCancellation()
             guard packet.streamIndex == track else { continue }
-            for buffer in try decoder.decode(packet) {
+            for buffer in try priming.decode(packet, audio: self) {
                 if try !visit(buffer) { return }
             }
         }
@@ -73,21 +74,7 @@ struct AudioReader {
         }
     }
 
-    func peaks(count: Int) throws -> AudioWaveformPeaks {
-        // Container durations can include another track's tail or codec priming. Measure the
-        // actual decoded span, then stream into fixed storage instead of retaining a movie of PCM.
-        var first: Int64?
-        var last = Int128.min
-        var rate = 0
-        try scan { block in
-            guard block.frameCount > 0, block.channelCount > 0 else { return true }
-            if first == nil { first = block.startSample; rate = block.sampleRate }
-            guard rate == block.sampleRate, rate > 0 else { throw EngineError.decoderFailed("Changing audio sample rate") }
-            last = max(last, Int128(block.startSample) + Int128(block.frameCount))
-            return true
-        }
-        guard let first, rate > 0, let rate32 = Int32(exactly: rate),
-              let span = Int64(exactly: last - Int128(first)), span > 0 else { throw EngineError.noPlayableStream }
+    func startTime(first: Int64, rate rate32: Int32) -> RationalTime {
         let sampleBase = Rational(1, rate32)
         let stamp = RationalTime(rawPTS: first, timebase: sampleBase)
         // A Matroska millisecond tick can fall between two samples at 44.1 kHz.
@@ -100,6 +87,27 @@ struct AudioReader {
         } else {
             start = RationalTime.ticks(stamp.cmTime, in: base).map { RationalTime(rawPTS: $0, timebase: base) } ?? stamp
         }
+        return start
+    }
+
+    func peaks(count: Int) throws -> AudioWaveformPeaks {
+        // Container durations can include another track's tail or codec priming. Measure the
+        // actual decoded span, then stream into fixed storage instead of retaining a movie of PCM.
+        var first: Int64?
+        var last = Int128.min
+        var rate = 0
+        try scan { block in
+            guard block.frameCount > 0, block.channelCount > 0 else { return true }
+            guard Int128(block.startSample) + Int128(block.frameCount) > 0 else { return true }
+            if first == nil { first = max(0, block.startSample); rate = block.sampleRate }
+            guard rate == block.sampleRate, rate > 0 else { throw EngineError.decoderFailed("Changing audio sample rate") }
+            last = max(last, Int128(block.startSample) + Int128(block.frameCount))
+            return true
+        }
+        guard let first, rate > 0, let rate32 = Int32(exactly: rate),
+              let span = Int64(exactly: last - Int128(first)), span > 0 else { throw EngineError.noPlayableStream }
+        let sampleBase = Rational(1, rate32)
+        let start = startTime(first: first, rate: rate32)
         try reader.rewind()
         decoder.reset(dropBefore: nil)
         var buckets = Array(repeating: PeakAccumulator(), count: count)
