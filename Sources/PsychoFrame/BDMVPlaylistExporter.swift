@@ -1,4 +1,5 @@
 import CReelDeps
+import CryptoKit
 import Foundation
 import ReelCore
 import ReelEngine
@@ -18,6 +19,31 @@ extension PsychoFrameTools {
         to destinationURL: URL,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws {
+        _ = try await exportBDMVPlaylistLosslessWithReport(
+            from: folderURL, playlistID: playlistID, angle: angle, chapterRange: chapterRange,
+            to: destinationURL, progress: progress
+        )
+    }
+
+    /// Reads the selected playlist packets without opening an output file or creating directories.
+    /// The estimate includes repacked payloads, merged display sets and approximate Matroska overhead.
+    @concurrent
+    public static func inspectBDMVPlaylistRemux(
+        from folderURL: URL, playlistID: Int, angle: Int = 1, chapterRange: ClosedRange<Int>? = nil
+    ) async throws -> BDMVRemuxPlan {
+        try await BDMVPlaylistExporter.process(
+            from: folderURL, playlistID: playlistID, angle: angle, chapterRange: chapterRange,
+            destination: nil, progress: nil
+        ).plan
+    }
+
+    /// Copies a playlist or contiguous one-based chapter range and reports the retained GOPs,
+    /// stream payloads and timing corrections. Publishes the file only after a successful close.
+    @concurrent
+    public static func exportBDMVPlaylistLosslessWithReport(
+        from folderURL: URL, playlistID: Int, angle: Int = 1, chapterRange: ClosedRange<Int>? = nil,
+        to destinationURL: URL, progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> BDMVRemuxReport {
         try await BDMVPlaylistExporter.export(
             from: folderURL, playlistID: playlistID, angle: angle, chapterRange: chapterRange,
             to: destinationURL, progress: progress
@@ -31,7 +57,7 @@ enum BDMVPlaylistExporter {
     static func export(
         from folderURL: URL, playlistID: Int, angle: Int, chapterRange: ClosedRange<Int>?,
         to destinationURL: URL, progress: (@Sendable (Double) -> Void)?
-    ) async throws {
+    ) async throws -> BDMVRemuxReport {
         try Task.checkCancellation()
         guard destinationURL.isFileURL, !destinationURL.hasDirectoryPath else {
             throw ClipExportError.invalidDestination("Expected a local destination file URL")
@@ -42,6 +68,39 @@ enum BDMVPlaylistExporter {
         let destinationPath = destinationURL.path(percentEncoded: false)
         guard !files.fileExists(atPath: destinationPath) else { throw ClipExportError.destinationExists(destinationPath) }
 
+        let folder = destinationURL.deletingLastPathComponent()
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stage = folder.appending(path: ".bdmv-export-\(UUID().uuidString).mkv")
+        defer { try? files.removeItem(at: stage) }
+
+        let result = try await process(
+            from: folderURL, playlistID: playlistID, angle: angle, chapterRange: chapterRange,
+            destination: stage, progress: progress
+        )
+        let size = try files.attributesOfItem(atPath: stage.path(percentEncoded: false))[.size] as? NSNumber
+        guard let size else { throw ClipExportError.exportFailed("Cannot measure Matroska output") }
+        try Task.checkCancellation()
+        try files.moveItem(at: stage, to: destinationURL)
+        progress?(1)
+        return BDMVRemuxReport(
+            plan: result.plan, actualTimeRange: result.plan.plannedTimeRange,
+            timestampCorrections: result.corrections, streamStats: result.stats, actualOutputBytes: size.uint64Value,
+            provenance: result.provenance
+        )
+    }
+
+    struct Measurements: Sendable {
+        let plan: BDMVRemuxPlan
+        let corrections: BDMVTimestampCorrections
+        let stats: [BDMVRemuxStreamStats]
+        let provenance: ProcessingProvenance
+    }
+
+    static func process(
+        from folderURL: URL, playlistID: Int, angle: Int, chapterRange: ClosedRange<Int>?,
+        destination: URL?, progress: (@Sendable (Double) -> Void)?
+    ) async throws -> Measurements {
+        try Task.checkCancellation()
         let provider = BDMVProviderRegistry.provider
         let playlist = try provider.playlist(at: folderURL, playlistID: playlistID)
         let chapters: [BDMVChapterInfo]
@@ -57,22 +116,18 @@ enum BDMVPlaylistExporter {
         let start = chapterRange == nil ? 0 : chapters.first?.startTime.rawPTS ?? 0
         let end = chapters.last.map { $0.startTime.rawPTS + $0.duration.rawPTS } ?? playlist.duration.rawPTS
 
-        let folder = destinationURL.deletingLastPathComponent()
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        let stage = folder.appending(path: ".bdmv-export-\(UUID().uuidString).mkv")
-        defer { try? files.removeItem(at: stage) }
-
-        progress?(0)
+        if destination != nil { progress?(0) }
         let interrupt = ReadInterrupt()
-        try await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             do {
                 try Task.checkCancellation()
                 let reader = try ReelEngine.MediaSource(
                     url: target.url, interrupt: interrupt, trackLog: false, inputFormat: target.inputFormat
                 )
-                var remuxer = try Remuxer(reader: reader, stage: stage)
+                var remuxer = try Remuxer(reader: reader, stage: destination)
                 try remuxer.run(chapters: chapters, start: start, end: end, finalEnd: end >= playlist.duration.rawPTS, progress: progress)
                 try Task.checkCancellation()
+                return remuxer.measurements(playlist: playlist, angle: angle, range: chapterRange, start: start, end: end)
             } catch {
                 try Task.checkCancellation()
                 throw error
@@ -80,9 +135,10 @@ enum BDMVPlaylistExporter {
         } onCancel: {
             interrupt.abort()
         }
-        try Task.checkCancellation()
-        try files.moveItem(at: stage, to: destinationURL)
-        progress?(1)
+    }
+
+    private static func time(_ stamp: Int64) -> RationalTime {
+        RationalTime(rawPTS: stamp, timebase: Rational(1, 90_000))
     }
 
     /// How one source stream reaches the file.
@@ -143,7 +199,14 @@ enum BDMVPlaylistExporter {
 
     struct Remuxer: ~Copyable {
         let reader: ReelEngine.MediaSource
-        let path: String
+        let path: String?
+        private var stats: [BDMVRemuxStreamStats] = []
+        private var omissions: [BDMVOmittedStream] = []
+        private var chapterTable: [BDMVRemuxChapter] = []
+        private var lastEnd: Int64?
+        private var synthesized = 0
+        private var advanced = 0
+        private var raised = 0
         let output: UnsafeMutablePointer<AVFormatContext>
         private var outputs: [Int: Output] = [:]
         private var lastDTS: [Int: Int64] = [:]
@@ -151,11 +214,11 @@ enum BDMVPlaylistExporter {
         private var anchor: Int64 = 0
         private let packet: UnsafeMutablePointer<AVPacket>?
 
-        init(reader: ReelEngine.MediaSource, stage: URL) throws {
+        init(reader: ReelEngine.MediaSource, stage: URL?) throws {
             self.reader = reader
-            path = stage.path(percentEncoded: false)
+            path = stage?.path(percentEncoded: false)
             var allocated: UnsafeMutablePointer<AVFormatContext>?
-            try FFmpegError.check(avformat_alloc_output_context2(&allocated, nil, "matroska", path), "allocate Blu-ray export muxer")
+            try FFmpegError.check(avformat_alloc_output_context2(&allocated, nil, "matroska", nil), "allocate Blu-ray export muxer")
             guard let allocated else { throw ClipExportError.unsupportedFormat("mkv") }
             output = allocated
             packet = av_packet_alloc()
@@ -183,8 +246,10 @@ enum BDMVPlaylistExporter {
 
             let pending = try lead(start: start)
             try attachChapters(chapters, start: start)
-            try FFmpegError.check(avio_open(&output.pointee.pb, path, AVIO_FLAG_WRITE), "open Blu-ray export file")
-            try FFmpegError.check(avformat_write_header(output, nil), "write Blu-ray export header")
+            if let path {
+                try FFmpegError.check(avio_open(&output.pointee.pb, path, AVIO_FLAG_WRITE), "open Blu-ray export file")
+                try FFmpegError.check(avformat_write_header(output, nil), "write Blu-ray export header")
+            }
 
             let span = Double(max(1, end - anchor))
             var lastProgress = 0.0
@@ -215,17 +280,30 @@ enum BDMVPlaylistExporter {
                 }
                 try handle(packet, primary: primary, end: end, finalEnd: finalEnd)
             }
+            guard path != nil else { return }
             try FFmpegError.check(av_write_trailer(output), "finish Blu-ray export")
             try FFmpegError.check(avio_closep(&output.pointee.pb), "close Blu-ray export")
         }
 
         private mutating func addStreams() throws {
             for index in 0..<reader.streamCount {
-                guard let source = reader.stream(index), reader.mapsPlayItemStream(source),
+                guard let source = reader.stream(index),
                       let parameters = source.pointee.codecpar else { continue }
                 let type = parameters.pointee.codec_type
                 let codec = parameters.pointee.codec_id
-                guard codec != AV_CODEC_ID_NONE else { continue }
+                let pid = Int(source.pointee.id)
+                let name = String(cString: avcodec_get_name(codec))
+                func descriptor(_ output: String?) -> BDMVRemuxStream {
+                    .init(pid: pid, sourceIndex: index, codec: name, outputCodec: output)
+                }
+                guard reader.mapsPlayItemStream(source) else {
+                    omissions.append(.init(stream: descriptor(nil), reason: .unmappedStream))
+                    continue
+                }
+                guard codec != AV_CODEC_ID_NONE else {
+                    omissions.append(.init(stream: descriptor(nil), reason: .unsupportedCodec))
+                    continue
+                }
                 let lane: Lane
                 switch type {
                 case AVMEDIA_TYPE_VIDEO where index == reader.videoStreamIndex:
@@ -237,6 +315,16 @@ enum BDMVPlaylistExporter {
                 case AVMEDIA_TYPE_SUBTITLE where codec == AV_CODEC_ID_HDMV_PGS_SUBTITLE:
                     lane = .pgs
                 default:
+                    let reason: BDMVOmittedStreamReason = switch type {
+                    case AVMEDIA_TYPE_VIDEO: .secondaryVideo
+                    case AVMEDIA_TYPE_SUBTITLE: .unsupportedCodec
+                    default: .unsupportedMediaType
+                    }
+                    omissions.append(.init(stream: descriptor(nil), reason: reason))
+                    continue
+                }
+                if case .copy = lane, avformat_query_codec(output.pointee.oformat, codec, FF_COMPLIANCE_NORMAL) == 0 {
+                    omissions.append(.init(stream: descriptor(nil), reason: .unsupportedCodec))
                     continue
                 }
                 guard let destination = avformat_new_stream(output, nil) else {
@@ -258,6 +346,8 @@ enum BDMVPlaylistExporter {
                 destination.pointee.sample_aspect_ratio = source.pointee.sample_aspect_ratio
                 try FFmpegError.check(av_dict_copy(&destination.pointee.metadata, source.pointee.metadata, 0), "copy Blu-ray stream metadata")
                 av_dict_set(&destination.pointee.metadata, "DURATION", nil, 0)
+                let outputName = String(cString: avcodec_get_name(destination.pointee.codecpar.pointee.codec_id))
+                stats.append(.init(stream: descriptor(outputName)))
                 outputs[index] = Output(index: Int(destination.pointee.index), lane: lane)
             }
         }
@@ -352,6 +442,13 @@ enum BDMVPlaylistExporter {
             guard let route = outputs[index], let stream = reader.stream(index),
                   let destination = output.pointee.streams[route.index] else { return }
             let sourceBase = stream.pointee.time_base
+            stats[route.index].packetCount += 1
+            stats[route.index].byteCount += UInt64(packet.pointee.size)
+            if index == (reader.videoStreamIndex ?? reader.audioStreamIndex), let stamp = Self.stamp(packet, reader: reader) {
+                let duration = av_rescale_q(packet.pointee.duration, sourceBase, BDMVPlaylistExporter.ticks)
+                lastEnd = max(lastEnd ?? stamp, stamp + max(0, duration))
+            }
+            guard path != nil else { return }
             let shift = av_rescale_q(anchor, BDMVPlaylistExporter.ticks, sourceBase)
             let nopts = reel_av_nopts()
             if packet.pointee.pts != nopts { packet.pointee.pts -= shift }
@@ -359,18 +456,29 @@ enum BDMVPlaylistExporter {
             packet.pointee.stream_index = Int32(route.index)
             packet.pointee.pos = -1
             av_packet_rescale_ts(packet, sourceBase, destination.pointee.time_base)
-            if packet.pointee.dts == nopts, packet.pointee.pts != nopts { packet.pointee.dts = packet.pointee.pts }
+            if packet.pointee.dts == nopts, packet.pointee.pts != nopts {
+                packet.pointee.dts = packet.pointee.pts
+                synthesized += 1
+            }
             if packet.pointee.dts != nopts {
-                if let previous = lastDTS[route.index], packet.pointee.dts <= previous { packet.pointee.dts = previous + 1 }
-                if packet.pointee.pts != nopts, packet.pointee.pts < packet.pointee.dts { packet.pointee.pts = packet.pointee.dts }
+                if let previous = lastDTS[route.index], packet.pointee.dts <= previous {
+                    packet.pointee.dts = previous + 1
+                    advanced += 1
+                }
+                if packet.pointee.pts != nopts, packet.pointee.pts < packet.pointee.dts {
+                    packet.pointee.pts = packet.pointee.dts
+                    raised += 1
+                }
                 lastDTS[route.index] = packet.pointee.dts
             }
             try FFmpegError.check(av_interleaved_write_frame(output, packet), "write Blu-ray stream copy")
         }
 
-        private func attachChapters(_ chapters: [BDMVChapterInfo], start: Int64) throws {
-            guard !chapters.isEmpty,
-                  let storage = av_calloc(chapters.count, MemoryLayout<UnsafeMutablePointer<AVChapter>?>.size) else { return }
+        private mutating func attachChapters(_ chapters: [BDMVChapterInfo], start: Int64) throws {
+            guard !chapters.isEmpty else { return }
+            guard let storage = av_calloc(chapters.count, MemoryLayout<UnsafeMutablePointer<AVChapter>?>.size) else {
+                throw ClipExportError.exportFailed("Cannot allocate chapter table")
+            }
             let list = storage.assumingMemoryBound(to: UnsafeMutablePointer<AVChapter>?.self)
             output.pointee.chapters = list
             output.pointee.nb_chapters = 0
@@ -384,6 +492,10 @@ enum BDMVPlaylistExporter {
                 item.pointee.time_base = BDMVPlaylistExporter.ticks
                 item.pointee.start = begin
                 item.pointee.end = max(begin, chapter.startTime.rawPTS + chapter.duration.rawPTS - anchor)
+                chapterTable.append(.init(
+                    sourceIndex: chapter.index, startTime: BDMVPlaylistExporter.time(begin),
+                    endTime: BDMVPlaylistExporter.time(item.pointee.end)
+                ))
                 av_dict_set(&item.pointee.metadata, "title", "Chapter \(chapter.index)", 0)
                 list[index] = item
                 output.pointee.nb_chapters = UInt32(index + 1)
@@ -428,5 +540,86 @@ enum BDMVPlaylistExporter {
             }
             return result
         }
+    }
+}
+
+extension BDMVPlaylistExporter.Remuxer {
+    fileprivate func measurements(
+        playlist: BDMVPlaylistInfo, angle: Int, range: ClosedRange<Int>?, start: Int64, end: Int64
+    ) -> BDMVPlaylistExporter.Measurements {
+        let included = stats.map(\.stream)
+        var omitted = omissions
+        let exposed = Set((included + omissions.map(\.stream)).map(\.pid))
+        for track in playlist.videoTracks + playlist.audioTracks + playlist.subtitleTracks where !exposed.contains(track.pid) {
+            let stream = BDMVRemuxStream(pid: track.pid, sourceIndex: nil, codec: track.codec, outputCodec: nil)
+            omitted.append(.init(stream: stream, reason: .missingFromTransport))
+        }
+        let primary = reader.videoStreamIndex ?? reader.audioStreamIndex ?? 0
+        let hasEL = reader.videoStreamIndex.flatMap { reader.stream($0) }.flatMap { DolbyVisionProbe.config(of: $0) }?.el == true
+        let all = included + omitted.map(\.stream)
+        let separate = omitted.contains { entry in
+            entry.stream.pid == 0x1015 || entry.stream.sourceIndex.flatMap { reader.stream($0) }
+                .flatMap { DolbyVisionProbe.config(of: $0) }?.el == true
+        }
+        let time = BDMVPlaylistExporter.time
+        let finish = lastEnd ?? end
+        let plan = BDMVRemuxPlan(
+            playlistID: playlist.playlistID, angle: angle, chapterRange: range,
+            requestedTimeRange: .init(start: time(start), end: time(end)),
+            plannedTimeRange: .init(start: time(anchor), end: time(finish)),
+            estimatedKeyframeLeadIn: time(max(0, start - anchor)), includedStreams: included, omittedStreams: omitted,
+            sharedPIDAudioStatus: BDMVPlaylistExporter.audioStatus(all),
+            dolbyVisionELStatus: separate ? .separateLayerOmitted : (hasEL ? .preservedInPrimary : .notDetected),
+            chapters: chapterTable, estimatedOutputBytes: stats.reduce(4_096) { $0 + $1.byteCount + $1.packetCount * 8 }
+        )
+        var offsets: [Int: Int64] = [:]
+        for item in playlist.playItems where item.startTime.rawPTS < finish && item.startTime.rawPTS + item.duration.rawPTS > anchor {
+            offsets[item.index] = item.startTime.rawPTS - Int64(item.inTime) * 2
+        }
+        let corrections = BDMVTimestampCorrections(
+            origin: time(anchor), playItemOffsets: offsets, synthesizedDTS: synthesized, advancedDTS: advanced, raisedPTS: raised
+        )
+        let provenance = ProcessingProvenance.offClock(
+            source: "\(playlist.fileURL.absoluteString)#angle=\(angle)", index: primary, time: time(anchor),
+            input: "compressed packets", output: "Matroska", renderer: "BDMV stream copy", depth: 0
+        )
+        return .init(plan: plan, corrections: corrections, stats: stats, provenance: provenance)
+    }
+}
+
+extension BDMVPlaylistExporter {
+    static func audioStatus(_ streams: [BDMVRemuxStream]) -> BDMVSharedPIDAudioStatus {
+        let lossless = streams.filter { $0.codec == "truehd" }
+        guard !lossless.isEmpty else { return .notDetected }
+        var paired = 0
+        for track in lossless {
+            guard let core = streams.first(where: { $0.pid == track.pid && $0.codec == "ac3" }) else { continue }
+            guard track.outputCodec != nil, core.outputCodec != nil else { return .partiallyOmitted }
+            paired += 1
+        }
+        if paired == 0 { return .coreNotExposed }
+        return paired == lossless.count ? .bothIncluded : .partiallyOmitted
+    }
+}
+
+extension ProcessingProvenance {
+    static func offClock(
+        source: String, index: Int, time: RationalTime?, input: String, output: String, renderer: String, depth: Int,
+        fallbacks: [String] = []
+    ) -> Self {
+        let digest = SHA256.hash(data: Data(source.utf8))
+        let identifier = digest.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+        let identity = FrameIdentity(
+            sourceID: identifier, streamIndex: index, originalPTS: time,
+            normalizedTimelinePTS: time ?? RationalTime(rawPTS: 0, timebase: Rational(1, 90_000)),
+            decodePath: .offClockSoftware, timestampProvenance: time == nil ? .zeroFallback : .pts,
+            timingConfidence: time == nil ? .uncertain : .exact
+        )
+        return Self(
+            source: .init(streamID: String(index), fingerprint: Data(digest).base64EncodedString(), identity: identity),
+            decode: .init(path: .offClockSoftware, pixelFormat: input, bitDepth: depth, av1FilmGrainApplied: false),
+            color: .init(), precision: .init(intermediateFormat: input, outputFormat: output),
+            environment: .init(renderer: renderer), result: .init(fallbacks: fallbacks)
+        )
     }
 }

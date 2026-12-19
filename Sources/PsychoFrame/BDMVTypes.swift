@@ -196,3 +196,159 @@ public struct BDMVCatalog: Sendable, Hashable {
         self.playlists = playlists
     }
 }
+
+/// Why an input track cannot reach the Matroska output.
+public enum BDMVOmittedStreamReason: Sendable, Hashable {
+    /// The playlist declares a PID that the transport stream does not expose.
+    case missingFromTransport
+    /// The PlayItem reader cannot route this stream across clips.
+    case unmappedStream
+    /// Only the primary video track is exported.
+    case secondaryVideo
+    /// The codec is unknown or unsupported by this remuxer.
+    case unsupportedCodec
+    /// The stream is neither video, audio nor subtitles.
+    case unsupportedMediaType
+}
+
+/// An elementary stream identified by transport PID and codec, including shared PIDs.
+public struct BDMVRemuxStream: Sendable, Hashable {
+    /// MPEG transport packet identifier.
+    public let pid: Int
+    /// Demuxer index, absent for a missing playlist declaration.
+    public let sourceIndex: Int?
+    /// Source codec name.
+    public let codec: String
+    /// Matroska codec name after any LPCM rewrap, absent for omissions.
+    public let outputCodec: String?
+}
+
+/// A stream excluded from the remux and the decision that excluded it.
+public struct BDMVOmittedStream: Sendable, Hashable {
+    /// Original stream identity.
+    public let stream: BDMVRemuxStream
+    /// Reason for exclusion.
+    public let reason: BDMVOmittedStreamReason
+}
+
+/// Handling of TrueHD and its companion AC-3 substream on the same PID.
+public enum BDMVSharedPIDAudioStatus: Sendable, Hashable {
+    /// No TrueHD track was detected.
+    case notDetected
+    /// TrueHD was detected without a separately exposed AC-3 companion.
+    case coreNotExposed
+    /// Both codecs are routed to separate output tracks.
+    case bothIncluded
+    /// At least one detected pair could not be routed in full.
+    case partiallyOmitted
+}
+
+/// Enhancement layer handling based on Blu-ray video PIDs and Dolby Vision configuration.
+public enum BDMVDolbyVisionELStatus: Sendable, Hashable {
+    /// No enhancement layer was signaled.
+    case notDetected
+    /// The main stream signals an in-band enhancement layer and is copied intact.
+    case preservedInPrimary
+    /// A separate enhancement stream is excluded by the single-video export policy.
+    case separateLayerOmitted
+}
+
+/// Half-open interval on the original playlist clock.
+public struct BDMVRemuxTimeRange: Sendable, Hashable {
+    /// Inclusive presentation start.
+    public let start: RationalTime
+    /// Exclusive presentation end.
+    public let end: RationalTime
+}
+
+/// Chapter on the output clock, including any retained lead-in in the first sliced chapter.
+public struct BDMVRemuxChapter: Sendable, Hashable {
+    /// Original one-based playlist chapter number.
+    public let sourceIndex: Int
+    /// Inclusive start relative to the retained keyframe.
+    public let startTime: RationalTime
+    /// Exclusive end relative to the retained keyframe.
+    public let endTime: RationalTime
+}
+
+/// Read-only projection of a lossless Blu-ray playlist export.
+public struct BDMVRemuxPlan: Sendable, Hashable {
+    /// Numeric playlist identifier.
+    public let playlistID: Int
+    /// Selected one-based camera angle.
+    public let angle: Int
+    /// Inclusive one-based chapter selection, or nil for the entire playlist.
+    public let chapterRange: ClosedRange<Int>?
+    /// Requested chapter boundaries on the playlist clock.
+    public let requestedTimeRange: BDMVRemuxTimeRange
+    /// Expected primary presentation bounds including retained GOPs.
+    public let plannedTimeRange: BDMVRemuxTimeRange
+    /// Extra presentation time before the requested start.
+    public let estimatedKeyframeLeadIn: RationalTime
+    /// Streams in output order.
+    public let includedStreams: [BDMVRemuxStream]
+    /// Streams excluded by transport availability or remux policy.
+    public let omittedStreams: [BDMVOmittedStream]
+    /// Handling of shared TrueHD and AC-3 PIDs.
+    public let sharedPIDAudioStatus: BDMVSharedPIDAudioStatus
+    /// Enhancement layer detection and routing.
+    public let dolbyVisionELStatus: BDMVDolbyVisionELStatus
+    /// Chapter table on the output clock.
+    public let chapters: [BDMVRemuxChapter]
+    /// Payload bytes plus estimated Matroska block and header overhead.
+    public let estimatedOutputBytes: UInt64
+}
+
+/// Packet totals for one Matroska track, measured at the muxer input.
+public struct BDMVRemuxStreamStats: Sendable, Hashable {
+    /// Source and output codec identity.
+    public let stream: BDMVRemuxStream
+    /// Packets after display-set assembly and LPCM repacking.
+    public internal(set) var packetCount: UInt64 = 0
+    /// Payload bytes excluding container overhead.
+    public internal(set) var byteCount: UInt64 = 0
+}
+
+/// Timing adjustments made while writing the spliced playlist.
+public struct BDMVTimestampCorrections: Sendable, Hashable {
+    /// Playlist timestamp subtracted from each stream before rescaling.
+    public let origin: RationalTime
+    /// Original clip to playlist offsets in 90 kHz ticks by selected PlayItem index.
+    public let playItemOffsets: [Int: Int64]
+    /// Missing decode timestamps filled from presentation timestamps.
+    public internal(set) var synthesizedDTS = 0
+    /// Repeated or regressing decode timestamps advanced by one output tick.
+    public internal(set) var advancedDTS = 0
+    /// Presentation timestamps raised to the corrected decode time.
+    public internal(set) var raisedPTS = 0
+}
+
+/// Measurements for a successfully closed lossless Matroska export.
+public struct BDMVRemuxReport: Sendable, Hashable {
+    /// Selection and routing used by this export.
+    public let plan: BDMVRemuxPlan
+    /// Requested half-open interval on the playlist.
+    public var requestedTimeRange: BDMVRemuxTimeRange { plan.requestedTimeRange }
+    /// Primary presentation interval measured during packet copy.
+    public let actualTimeRange: BDMVRemuxTimeRange
+    /// Duration retained before the requested start.
+    public var appliedKeyframeLeadIn: RationalTime { plan.estimatedKeyframeLeadIn }
+    /// Timeline normalization and monotonicity adjustments.
+    public let timestampCorrections: BDMVTimestampCorrections
+    /// Payload counts in output track order.
+    public let streamStats: [BDMVRemuxStreamStats]
+    /// Excluded tracks and reasons.
+    public var omittedStreams: [BDMVOmittedStream] { plan.omittedStreams }
+    /// Estimated container length in bytes.
+    public var estimatedOutputBytes: UInt64 { plan.estimatedOutputBytes }
+    /// File size after trailer write and close.
+    public let actualOutputBytes: UInt64
+    /// Chapter table supplied to the muxer.
+    public var chapters: [BDMVRemuxChapter] { plan.chapters }
+    /// Routing of shared TrueHD and AC-3 PIDs.
+    public var sharedPIDAudioStatus: BDMVSharedPIDAudioStatus { plan.sharedPIDAudioStatus }
+    /// Enhancement layer routing.
+    public var dolbyVisionELStatus: BDMVDolbyVisionELStatus { plan.dolbyVisionELStatus }
+    /// Source, processing path and library versions.
+    public let provenance: ProcessingProvenance
+}

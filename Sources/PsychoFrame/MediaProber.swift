@@ -50,7 +50,10 @@ public enum MediaProber {
     }
 
     private static func inspect(_ reader: ReelEngine.MediaSource) throws -> MediaProbeResult {
-        guard let index = reader.videoStreamIndex ?? reader.audioStreamIndex,
+        let subtitle = reader.formatName == "sup" ? (0..<reader.streamCount).first {
+            reader.stream($0)?.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE
+        } : nil
+        guard let index = reader.videoStreamIndex ?? reader.audioStreamIndex ?? subtitle,
               let streamPointer = reader.stream(index),
               let primary = reader.streamInfo(index, video: nil) else { throw EngineError.noPlayableStream }
         let stream = streamPointer.pointee

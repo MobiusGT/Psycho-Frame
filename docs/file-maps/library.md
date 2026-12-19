@@ -43,5 +43,6 @@
 - `DVDTypes.swift`, `DVDSelection.swift`, `DVDSourceProvider.swift` - `DVDCatalog`, `DVDFolderResolver.resolve`, `ResolvedMediaSelection`
 - `DVDTitleExporter.swift`, `LosslessClip.swift`, `MediaProber.swift` - `exportDVDTitleLossless`, `exportLosslessClip`, `PsychoFrameTools.probe`
 - `BDMVTypes.swift`, `BDMVSourceProvider.swift`, `BDMVSelection.swift` - `BDMVCatalog`, MPLS/CLPI parsers, `FolderBDMVSourceProvider`, `selectingPlaylist`, `catalogBDMV`
-- `BDMVPlaylistExporter.swift` - `exportBDMVPlaylistLossless` (MKV, LPCM rewrap, PGS merge). Format notes in `docs/reference/bdmv.md`
+- `BitmapSubtitleExtractor.swift`, `SubtitleDecoder.swift` - Pull-based PGS and DVD SPU extraction, forced objects, display bounds and DVD palettes. `MediaProber.swift` accepts standalone SUP
+- `BDMVPlaylistExporter.swift`, `BDMVTypes.swift` - `inspectBDMVPlaylistRemux`, `exportBDMVPlaylistLossless` and `exportBDMVPlaylistLosslessWithReport` (MKV, LPCM rewrap, PGS merge). Format notes in `docs/reference/bdmv.md`
 - `PsychoFrame.docc/` - DocC landing page `PsychoFrame.md`, controller topics and four articles. Every public symbol has `///` docs

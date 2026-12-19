@@ -18,6 +18,8 @@
 - `AudioQCTests.swift` - Analytical loudness, gating, true peak, layout and channel diagnostics
 - `ASSBatchInspectionTests.swift` - ASS fixtures, private font evidence, collision, occlusion, clipping, cancellation and synthetic MP4 compositing
 - `SubtitleVisualDiffTests.swift` - Exact rectangle and color references, translation, event transitions and diff cancellation
+- `BDMVRemuxReportTests.swift` - Read-only plans, stream routing, packet totals, keyframe lead-in and contiguous chapter parity
+- `BitmapSubtitleExtractionTests.swift` - Binary SUP and DVD SPU fixtures, forced flags, clear times, palette provenance, limits and cancellation
 
 ## Placebo and upstream tests (Tests/)
 - `PsychoFramePlaceboTests/PlaceboSpikeTests.swift` - Synthetic GPU checks including a child-process digest
