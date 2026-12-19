@@ -3,7 +3,10 @@
 [Root index](../FILE-MAP.md)
 
 ## Package (./)
-- `Package.swift` - Local M10A-2 `PsychoFramePlacebo` product only. SwiftPM 6.4.2 requires the binary even for a core-only consumer. Move to a companion package before v0.3.0.
+- `Package.swift` - PsychoFrame, ReelCore and ReelEngine libraries and the local or release-pinned PsychoFrameDeps binary
+
+## Sidecar discovery (Sources/ReelCore/)
+- `ExternalSubtitles.swift` - Search folders, filename matching and device/inode deduplication
 
 ## C bridge (Sources/CReelDeps/include/)
 - `CReelDeps.h` - Vendored C imports including libavfilter graph, buffer source and sink APIs, Dolby Vision and HDR10+ side data
@@ -13,6 +16,7 @@
 - `PlaybackEngine+Embedded.swift`, `PlaybackEngine+TimelineAudio.swift` - Embedded seams for PsychoFrame, `ExternalAudioInput`
 - `Demuxer.swift`, `PacketStore.swift`, `SeekExecutor.swift` - `Demuxer`, reader `MediaSource`, `InputFormatOptions`, `Packet`, seek landing
 - `Demuxer+BDMV.swift` - `PlayItemTimeline`, `PlayItemSplicer` (Blu-ray PlayItem trim, rebase and seek), `readFrame(into:)`
+- `FormatDescriptionBuilder.swift` - Video format descriptions, bitstream color and HDR header probes, decode fallback
 - `VTVideoDecoder.swift`, `SoftwareVideoDecoder.swift`, `SoftwareVideoDecoder+Native.swift` - VideoToolbox and libavcodec decode, raw fields and native YCbCr
 - `VideoOutput.swift`, `VideoOutput+Overrides.swift` - `VideoOutput`, `PresentationOrderer`, color and display override seams
 - `AudioDecoder.swift`, `AudioOutput.swift`, `AudioResampler.swift` - Audio decode and the renderer (silent unless the host enables output)

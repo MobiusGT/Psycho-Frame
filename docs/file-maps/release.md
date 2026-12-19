@@ -4,7 +4,6 @@
 
 ## Build and release scripts (scripts/)
 - `deps.sh`, `package-xcframework.sh` - `deps-0.3.0` static arm64 FFmpeg, zimg and libass, filter and SUP symbol checks, `PsychoFrameDeps.xcframework`
-- `placebo-deps.sh`, `package-placebo-xcframework.sh` - Local SDK extraction and separate native framework
 - `prepare-release-manifest.sh` - Pins `.binaryTarget` URL and checksum for new or reused assets (see `docs/RELEASING.md`)
 - `upstream-triage.sh` - Monthly `sdusteric/reel` triage and the merge gate commands
 - `package-harness-app.sh` - Builds `build/PsychoFrameHarness.app` (Info.plist, `.icns`, ad-hoc seal)

@@ -188,19 +188,12 @@ public actor VideoOutput {
     private var generation: UInt64 = 0
     /// The receiver left the synchronizer (`detach`); nothing is enqueued or flushed any more.
     public private(set) var isDetached = false
-    private var formatCache: (key: FormatKey, description: CMVideoFormatDescription)?
+    private var formatCache: CMVideoFormatDescription?
     private var displayOverrides: DisplayOverrides?
     private let ahead = Mutex<Int>(0)
     private var spaceWaiters: [CheckedContinuation<Void, Never>] = []
     public private(set) var enqueuedCount = 0
     public private(set) var lastEnqueuedTime: CMTime = .invalid
-
-    private struct FormatKey: Equatable {
-        var width: Int
-        var height: Int
-        var pixelFormat: OSType
-        var attachments: String
-    }
 
     private let clock: (@Sendable () -> MediaTime)?
 
@@ -326,22 +319,12 @@ public actor VideoOutput {
         let overrides = displayOverrides
         return try frame.pixelBuffer.withUnsafeBuffer { source in
             let pixelBuffer = overrides.flatMap { VideoOutput.applyingOverrides($0, to: source) } ?? source
-            let key = FormatKey(
-                width: CVPixelBufferGetWidth(pixelBuffer),
-                height: CVPixelBufferGetHeight(pixelBuffer),
-                pixelFormat: CVPixelBufferGetPixelFormatType(pixelBuffer),
-                attachments: VideoOutput.colorSignature(pixelBuffer)
-            )
             let description: CMVideoFormatDescription
-            // The key alone is not enough: a software buffer after VideoToolbox ones has the same size,
-            // format and colour but other extensions (CGColorSpace, chroma siting), and a sample
-            // buffer whose description does not match its image fails with -12743.
-            if let cached = formatCache, cached.key == key,
-               CMVideoFormatDescriptionMatchesImageBuffer(cached.description, imageBuffer: pixelBuffer) {
-                description = cached.description
+            if let cached = formatCache, CMVideoFormatDescriptionMatchesImageBuffer(cached, imageBuffer: pixelBuffer) {
+                description = cached
             } else {
                 description = try VideoOutput.formatDescription(for: pixelBuffer)
-                formatCache = (key, description)
+                formatCache = description
             }
             let sample = try VideoOutput.sampleBuffer(pixelBuffer, format: description, time: frame.presentationTime, duration: frame.duration)
             return CMReadySampleBuffer(fresh: sample)
@@ -354,12 +337,6 @@ public actor VideoOutput {
             let sample = try sampleBuffer(pixelBuffer, format: format, time: frame.presentationTime, duration: frame.duration)
             return CMReadySampleBuffer(fresh: sample)
         }
-    }
-
-    static func colorSignature(_ buffer: CVPixelBuffer) -> String {
-        [kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunctionKey, kCVImageBufferYCbCrMatrixKey]
-            .map { (CVBufferCopyAttachment(buffer, $0, nil) as? String) ?? "-" }
-            .joined(separator: "|")
     }
 
     public static func formatDescription(for pixelBuffer: CVPixelBuffer) throws -> CMVideoFormatDescription {

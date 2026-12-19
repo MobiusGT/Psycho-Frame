@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A subtitle file found next to a video (design section 8.1).
@@ -67,16 +68,30 @@ public enum ExternalSubtitles {
         }
     }
 
+    private enum Identity: Hashable {
+        case inode(dev_t, ino_t)
+        case path(String)
+
+        init(_ url: URL) {
+            // stat follows symbolic links. Preserve case on volumes without file IDs.
+            var info = stat()
+            if stat(url.path(percentEncoded: false), &info) == 0, info.st_ino != 0 {
+                self = .inode(info.st_dev, info.st_ino)
+            } else {
+                self = .path(url.standardizedFileURL.path(percentEncoded: false))
+            }
+        }
+    }
+
     /// Lists the search folders with `fileManager` and runs `discover`. Also checks
     /// `Subs/<stem>/` and `Subtitles/<stem>/` (case-insensitive) for per-video subtitle packs.
     /// Missing folders are skipped.
     public static func scan(for video: URL, fileManager: FileManager = .default) -> [ExternalSubtitle] {
         let stem = video.deletingPathExtension().lastPathComponent.lowercased()
-        var seen = Set<String>()
+        var folders = Set<Identity>()
         var files: [URL] = []
         for folder in searchFolders(for: video) {
-            let key = folder.standardizedFileURL.path(percentEncoded: false).lowercased()
-            guard seen.insert(key).inserted else { continue }
+            guard folders.insert(Identity(folder)).inserted else { continue }
             guard let names = try? fileManager.contentsOfDirectory(atPath: folder.path(percentEncoded: false)) else { continue }
             let isSubFolder = subfolderNames.contains(folder.lastPathComponent.lowercased())
             for name in names {
@@ -85,6 +100,7 @@ public enum ExternalSubtitles {
                     var isDir: ObjCBool = false
                     let nestedPath = entry.path(percentEncoded: false)
                     if fileManager.fileExists(atPath: nestedPath, isDirectory: &isDir), isDir.boolValue,
+                       folders.insert(Identity(entry)).inserted,
                        let nestedNames = try? fileManager.contentsOfDirectory(atPath: nestedPath) {
                         files += nestedNames.map { entry.appending(path: $0, directoryHint: .notDirectory) }
                         continue
@@ -93,7 +109,9 @@ public enum ExternalSubtitles {
                 files.append(entry)
             }
         }
-        return discover(for: video, candidates: files)
+        // Match and sort first so unrelated links cannot hide a match, and nearer files win.
+        var seen = Set<Identity>()
+        return discover(for: video, candidates: files).filter { seen.insert(Identity($0.url)).inserted }
     }
 
     /// The external subtitles for `video` among `candidates`, in a stable order: the video's

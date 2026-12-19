@@ -12,7 +12,6 @@ let package = Package(
             name: "PsychoFrameHarness",
             dependencies: [
                 .product(name: "PsychoFrame", package: "PsychoFrame"),
-                .product(name: "PsychoFramePlacebo", package: "PsychoFrame"),
                 // ExternalSubtitleLoader decodes dropped .srt, .vtt and .ass sidecars.
                 .product(name: "ReelEngine", package: "PsychoFrame"),
             ]

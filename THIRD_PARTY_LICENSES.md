@@ -66,23 +66,3 @@ also provide a way to relink with modified libraries. See the
 [FFmpeg licensing guidance](https://ffmpeg.org/legal.html),
 [GPLv3](https://www.gnu.org/licenses/gpl-3.0.html) and
 [LGPLv2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html).
-
-## Optional PsychoFramePlaceboDeps spike
-
-Only the opt-in product and inspection harness use this separate artifact.
-[scripts/placebo-deps.sh](scripts/placebo-deps.sh) verifies the archive digests
-and downloads the notices into the framework's `Resources/Licenses`.
-The core FFmpeg flavor and its license inventory do not change.
-
-| Component | Pinned source | License |
-| --- | --- | --- |
-| [libplacebo](https://github.com/haasn/libplacebo/tree/v7.387.0) | v7.387.0, static, internal DoVi, no libdovi | LGPL-2.1-or-later |
-| [xxHash](https://github.com/Cyan4973/xxHash/tree/v0.8.3) | v0.8.3, inline | BSD-2-Clause |
-| [KosmicKrisp / Mesa](https://github.com/LunarG/KosmicKrisp/tree/vulkan-sdk-1.4.370.0) | LunarG macOS SDK 1.4.370.0, arm64 ICD | MIT, see Mesa notices |
-| [Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader/tree/vulkan-sdk-1.4.370.0) and Vulkan-Headers | Same SDK, arm64 loader | Apache-2.0, MIT (headers), permissive notices |
-| [shaderc](https://github.com/google/shaderc/tree/a990be083b48bd2357fe0c2db553ca92ac125494) | Same SDK, static combined archive, [SDK revision list](https://github.com/google/shaderc/blob/c4c0e3283f08a6b5706c8dc4372fbab2c20092eb/known_good.json) | Apache-2.0 |
-| glslang, SPIRV-Tools and SPIRV-Headers | Included via shaderc, same SDK | glslang BSD-2-Clause, BSD-3-Clause, MIT and Apache-2.0, SPIRV-Tools Apache-2.0, SPIRV-Headers Khronos permissive notices |
-
-For redistribution retain the notices, provide the corresponding libplacebo source
-and build instructions and preserve the ability to replace the dynamic framework.
-The local spike has no published binary release.

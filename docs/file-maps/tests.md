@@ -3,6 +3,7 @@
 [Root index](../FILE-MAP.md)
 
 ## Feature tests (Tests/PsychoFrameTests/)
+- `MediaOpenTests.swift` - Sidecar file and folder identities, playback header parsing, packet preservation and color metadata
 - `SyntheticDVDFixture.swift`, `SyntheticBDMVFixture.swift` - Fixtures shared with the harness. This directory contains Swift Testing suites per feature
 - `DepsFilterCapabilitiesTests.swift` - Flavor-specific filter lookup, PGS/DVD and SUP, zscale RGB and 10-bit fieldmatch graphs
 - `SourceTransformTests.swift`, `FrameExtractorTests.swift` - Synthetic H.264 I_PCM clips, rational timing, 10-bit IVTC, batch work, zscale and visual references
@@ -27,7 +28,6 @@
 - `BDMVRemuxReportTests.swift` - Read-only plans, stream routing, packet totals, keyframe lead-in and contiguous chapter parity
 - `BitmapSubtitleExtractionTests.swift` - Binary SUP and DVD SPU fixtures, forced flags, clear times, palette provenance, limits and cancellation
 
-## Placebo and upstream tests (Tests/)
-- `PsychoFramePlaceboTests/PlaceboSpikeTests.swift` - Synthetic GPU checks including a child-process digest
+## Upstream tests (Tests/)
 - `ReelCoreTests/`, `ReelEngineTests/` - Upstream suites. Run `ReelEngineTests` only for engine changes
 - `ReelTests/`, `ReelUITests/` - Upstream app tests, outside the manifest
