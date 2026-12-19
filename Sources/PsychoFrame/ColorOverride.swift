@@ -5,9 +5,9 @@ import Foundation
 import ReelEngine
 
 /// Per-session VUI color override allowing host apps to correct missing or mistagged DVD/fansub metadata.
-public struct ColorOverride: Sendable, Hashable {
+public struct ColorOverride: Sendable, Hashable, Codable {
     /// Color primaries to assume for display. Raw values are FFmpeg names.
-    public enum Primaries: String, Sendable, Hashable, CaseIterable {
+    public enum Primaries: String, Sendable, Hashable, Codable, CaseIterable {
         /// BT.709 (HD).
         case bt709 = "bt709"
         /// BT.2020 (UHD, HDR10 and HLG).
@@ -36,7 +36,7 @@ public struct ColorOverride: Sendable, Hashable {
     }
 
     /// Transfer function to assume for display. Raw values are FFmpeg names.
-    public enum Transfer: String, Sendable, Hashable, CaseIterable {
+    public enum Transfer: String, Sendable, Hashable, Codable, CaseIterable {
         /// BT.709 SDR gamma.
         case bt709 = "bt709"
         /// SMPTE 170M SDR gamma (same curve as BT.709).
@@ -69,7 +69,7 @@ public struct ColorOverride: Sendable, Hashable {
     }
 
     /// YCbCr to RGB matrix to assume for display. Raw values are FFmpeg names.
-    public enum Matrix: String, Sendable, Hashable, CaseIterable {
+    public enum Matrix: String, Sendable, Hashable, Codable, CaseIterable {
         /// BT.709 (HD).
         case bt709 = "bt709"
         /// BT.601 (SD, SMPTE 170M).
@@ -100,22 +100,31 @@ public struct ColorOverride: Sendable, Hashable {
     /// Range override, or `nil` to keep the stream's flag.
     public var range: ColorMetadata.Range?
 
+    /// Chroma siting override, or `nil` to retain source siting.
+    public var chromaLocation: ChromaLocation?
+    /// Field ordering override, or `nil` to retain source ordering.
+    public var fieldOrder: VideoFieldOrder?
+
     /// Creates an override. Fields left `nil` keep the stream's own tags.
     public init(
         primaries: Primaries? = nil,
         transfer: Transfer? = nil,
         matrix: Matrix? = nil,
-        range: ColorMetadata.Range? = nil
+        range: ColorMetadata.Range? = nil,
+        chromaLocation: ChromaLocation? = nil,
+        fieldOrder: VideoFieldOrder? = nil
     ) {
         self.primaries = primaries
         self.transfer = transfer
         self.matrix = matrix
         self.range = range
+        self.chromaLocation = chromaLocation
+        self.fieldOrder = fieldOrder
     }
 
     /// True when no field overrides anything.
     public var isEmpty: Bool {
-        primaries == nil && transfer == nil && matrix == nil && range == nil
+        primaries == nil && transfer == nil && matrix == nil && range == nil && chromaLocation == nil && fieldOrder == nil
     }
 }
 
@@ -128,16 +137,20 @@ extension ColorMetadata {
             transferFunction: override.transfer?.rawValue ?? transferFunction,
             yCbCrMatrix: override.matrix?.rawValue ?? yCbCrMatrix,
             range: override.range ?? range,
-            chromaLocation: chromaLocation,
+            chromaLocation: override.chromaLocation?.rawValue ?? chromaLocation,
             bitDepth: bitDepth,
             masteringDisplay: masteringDisplay,
             contentLightLevel: contentLightLevel,
-            dolbyVision: override.transfer != nil ? nil : dolbyVision
+            dolbyVision: override.transfer != nil ? nil : dolbyVision,
+            fieldOrder: override.fieldOrder ?? fieldOrder,
+            sampleAspectRatio: sampleAspectRatio,
+            displayTransform: displayTransform,
+            containerCropRect: containerCropRect
         )
     }
 
     var isHDRTransfer: Bool {
-        transferFunction == "smpte2084" || transferFunction == "arib-std-b67"
+        isPQ || isHLG
     }
 
     /// Maps the effective YCbCr matrix name to FFmpeg's `SWS_CS_*` constant, using QuickTime/Reel's
@@ -223,5 +236,46 @@ extension ColorMetadata {
             VideoColor.isStandardDefinition(width: width, height: height) ? CGColorSpace.sRGB : CGColorSpace.itur_709
         }
         return CGColorSpace(name: name) ?? CGColorSpaceCreateDeviceRGB()
+    }
+}
+
+/// Independent color evidence, resolved field by field in increasing priority order.
+public struct ColorMetadataProvenance: Sendable, Hashable, Codable {
+    /// Tags supplied by the container.
+    public let container: ColorMetadata?
+    /// Codec bitstream tags.
+    public let bitstream: ColorMetadata?
+    /// Decoded picture tags.
+    public let perFrame: ColorMetadata?
+    /// Explicit host corrections.
+    public let override: ColorOverride?
+
+    /// Frame over bitstream over container, followed by host corrections.
+    /// Bit depth comes from the most specific supplied snapshot.
+    public let effective: ColorMetadata
+
+    /// Records unmodified snapshots, including conflicting tags.
+    public init(container: ColorMetadata? = nil, bitstream: ColorMetadata? = nil,
+                perFrame: ColorMetadata? = nil, override: ColorOverride? = nil) {
+        self.container = container
+        self.bitstream = bitstream
+        self.perFrame = perFrame
+        self.override = override
+        let layers = [perFrame, bitstream, container].compactMap { $0 }
+        func tag(_ key: KeyPath<ColorMetadata, String?>) -> String? {
+            layers.lazy.compactMap { $0[keyPath: key] }.first { !["", "unknown", "unspecified"].contains($0) }
+        }
+        effective = ColorMetadata(
+            primaries: tag(\.primaries), transferFunction: tag(\.transferFunction),
+            yCbCrMatrix: tag(\.yCbCrMatrix), range: layers.first { $0.range != .unspecified }?.range ?? .unspecified,
+            chromaLocation: tag(\.chromaLocation), bitDepth: layers.first?.bitDepth ?? 8,
+            masteringDisplay: layers.compactMap(\.masteringDisplay).first,
+            contentLightLevel: layers.compactMap(\.contentLightLevel).first,
+            dolbyVision: layers.compactMap(\.dolbyVision).first,
+            fieldOrder: layers.first { $0.fieldOrder != .unknown }?.fieldOrder ?? .unknown,
+            sampleAspectRatio: layers.compactMap(\.sampleAspectRatio).first,
+            displayTransform: layers.compactMap(\.displayTransform).first,
+            containerCropRect: layers.compactMap(\.containerCropRect).first
+        ).applying(override)
     }
 }

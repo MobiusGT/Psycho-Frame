@@ -17,6 +17,8 @@
 #include <libavutil/pixdesc.h>
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/display.h>
+#include <libavutil/dovi_meta.h>
+#include <libavutil/hdr_dynamic_metadata.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 #include <ass/ass.h>

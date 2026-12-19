@@ -5,7 +5,7 @@ import ReelCore
 import ReelEngine
 
 /// A size in whole pixels.
-public struct VideoSize: Sendable, Hashable {
+public struct VideoSize: Sendable, Hashable, Codable {
     /// Width in pixels.
     public let width: Int
     /// Height in pixels.
@@ -52,10 +52,107 @@ public enum YCbCrMatrixKind: String, Sendable, Hashable, CaseIterable {
     }
 }
 
+/// Location of a chroma sample relative to luma, using FFmpeg names.
+public enum ChromaLocation: String, Sendable, Hashable, Codable {
+    /// No siting information.
+    case unspecified
+    /// Left, vertically centered.
+    case left
+    /// Centered on both axes.
+    case center
+    /// Top left.
+    case topLeft = "topleft"
+    /// Top, horizontally centered.
+    case top
+    /// Bottom left.
+    case bottomLeft = "bottomleft"
+    /// Bottom, horizontally centered.
+    case bottom
+}
+
+/// Coding and presentation order of fields.
+public enum VideoFieldOrder: String, Sendable, Hashable, Codable {
+    /// No field order signaled.
+    case unknown
+    /// Progressive frames.
+    case progressive
+    /// Top field coded and displayed first.
+    case topCodedFirst
+    /// Bottom field coded and displayed first.
+    case bottomCodedFirst
+    /// Bottom field coded first, top displayed first.
+    case topDisplayedFirst
+    /// Top field coded first, bottom displayed first.
+    case bottomDisplayedFirst
+}
+
+/// Exact horizontal to vertical sample aspect ratio.
+public struct RationalSize: Sendable, Hashable, Codable {
+    /// Horizontal sample spacing.
+    public let numerator: Int
+    /// Vertical sample spacing.
+    public let denominator: Int
+
+    /// Creates a RationalSize value.
+    public init(
+        numerator: Int,
+        denominator: Int
+    ) {
+        self.numerator = numerator
+        self.denominator = denominator
+    }
+}
+
+/// Display orientation applied after cropping.
+public struct DisplayTransform: Sendable, Hashable, Codable {
+    /// Clockwise rotation in degrees.
+    public let rotationDegrees: Double
+    /// Mirror horizontally before rotation.
+    public let flipHorizontal: Bool
+    /// Mirror vertically before rotation.
+    public let flipVertical: Bool
+
+    /// Creates a DisplayTransform value.
+    public init(
+        rotationDegrees: Double = 0,
+        flipHorizontal: Bool = false,
+        flipVertical: Bool = false
+    ) {
+        self.rotationDegrees = rotationDegrees
+        self.flipHorizontal = flipHorizontal
+        self.flipVertical = flipVertical
+    }
+}
+
+/// Integer region in coded pixels, measured from the upper left.
+public struct VideoCropRect: Sendable, Hashable, Codable {
+    /// Horizontal origin.
+    public let x: Int
+    /// Vertical origin.
+    public let y: Int
+    /// Region width.
+    public let width: Int
+    /// Region height.
+    public let height: Int
+
+    /// Creates a VideoCropRect value.
+    public init(
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int
+    ) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
 /// Colorimetry of a stream or frame, with HDR static metadata and Dolby Vision configuration.
-public struct ColorMetadata: Sendable, Hashable {
+public struct ColorMetadata: Sendable, Hashable, Codable {
     /// Quantization range of the YCbCr samples.
-    public enum Range: String, Sendable, Hashable {
+    public enum Range: String, Sendable, Hashable, Codable {
         /// Full range (0 to 255 in 8-bit).
         case full
         /// Limited (video) range (16 to 235 in 8-bit).
@@ -74,6 +171,18 @@ public struct ColorMetadata: Sendable, Hashable {
     public let range: Range
     /// Chroma sample location name, such as `"left"` or `"topleft"`, when tagged.
     public let chromaLocation: String?
+    /// Typed siting when recognized. The original name remains in `chromaLocation`.
+    public var chromaSiting: ChromaLocation {
+        chromaLocation.flatMap { ChromaLocation(rawValue: $0.lowercased()) } ?? .unspecified
+    }
+    /// Field order signaled for this sample.
+    public let fieldOrder: VideoFieldOrder
+    /// Width to height ratio of one sample.
+    public let sampleAspectRatio: RationalSize?
+    /// Container orientation, before any processing.
+    public let displayTransform: DisplayTransform?
+    /// Visible region in coded pixels.
+    public let containerCropRect: VideoCropRect?
     /// Bits per component.
     public let bitDepth: Int
     /// SMPTE ST 2086 mastering display metadata, when present.
@@ -93,13 +202,21 @@ public struct ColorMetadata: Sendable, Hashable {
         bitDepth: Int = 8,
         masteringDisplay: MasteringDisplay? = nil,
         contentLightLevel: ContentLightLevel? = nil,
-        dolbyVision: DolbyVisionConfig? = nil
+        dolbyVision: DolbyVisionConfig? = nil,
+        fieldOrder: VideoFieldOrder = .unknown,
+        sampleAspectRatio: RationalSize? = nil,
+        displayTransform: DisplayTransform? = nil,
+        containerCropRect: VideoCropRect? = nil
     ) {
         self.primaries = primaries
         self.transferFunction = transferFunction
         self.yCbCrMatrix = yCbCrMatrix
         self.range = range
         self.chromaLocation = chromaLocation
+        self.fieldOrder = fieldOrder
+        self.sampleAspectRatio = sampleAspectRatio
+        self.displayTransform = displayTransform
+        self.containerCropRect = containerCropRect
         self.bitDepth = bitDepth
         self.masteringDisplay = masteringDisplay
         self.contentLightLevel = contentLightLevel
@@ -117,11 +234,21 @@ public struct ColorMetadata: Sendable, Hashable {
         default: .unspecified
         }
         chromaLocation = chroma == AVCHROMA_LOC_UNSPECIFIED ? nil : av_chroma_location_name(chroma).map { String(cString: $0) }
+        fieldOrder = .unknown
+        sampleAspectRatio = nil
+        displayTransform = nil
+        containerCropRect = nil
         bitDepth = depth
         masteringDisplay = info.mastering
         contentLightLevel = info.contentLight
         self.dolbyVision = dolbyVision
     }
+
+    /// Whether the transfer characteristic explicitly signals SMPTE ST 2084.
+    public var isPQ: Bool { transferFunction == "smpte2084" }
+
+    /// Whether the transfer characteristic explicitly signals ARIB STD-B67.
+    public var isHLG: Bool { transferFunction == "arib-std-b67" }
 
     /// Classified dynamic range (SDR, HDR10 PQ, HLG, or Dolby Vision with Profile 8 fallback policy).
     public var dynamicRange: DynamicRange {

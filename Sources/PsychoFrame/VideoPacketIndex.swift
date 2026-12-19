@@ -29,14 +29,25 @@ public struct VideoPacketEntry: Sendable, Hashable {
     /// Raw FFmpeg packet flags (`AV_PKT_FLAG_*`).
     public let flags: Int32
 
+    /// Compressed packet length in bytes, or zero for an unmeasured entry.
+    public let byteSize: Int
+    /// Demuxer classification, unknown for non-key packets without coding evidence.
+    public let pictType: VideoPictureType
+    /// Origin of the selected presentation timestamp.
+    public let timestampProvenance: TimestampProvenance
+
     /// Creates an entry.
-    public init(frameIndex: Int, pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool, flags: Int32) {
+    public init(frameIndex: Int, pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool, flags: Int32,
+                byteSize: Int = 0, pictType: VideoPictureType? = nil, timestampProvenance: TimestampProvenance = .pts) {
         self.frameIndex = frameIndex
         self.pts = pts
         self.dts = dts
         self.duration = duration
         self.isKeyframe = isKeyframe
         self.flags = flags
+        self.byteSize = byteSize
+        self.pictType = pictType ?? (isKeyframe ? .i : .unknown)
+        self.timestampProvenance = timestampProvenance
     }
 }
 
@@ -168,7 +179,15 @@ public struct VideoPacketIndex: Sendable, Hashable {
 
 /// Builds a ``VideoPacketIndex`` by demuxing packets without decoding.
 public enum VideoPacketIndexer {
+    static func timestamp(pts: Int64?, dts: Int64?) -> (Int64, TimestampProvenance) {
+        if let pts { return (pts, .pts) }
+        if let dts { return (dts, .dtsFallback) }
+        return (0, .zeroFallback)
+    }
+
     private struct RawEntry {
+        let byteSize: Int
+        let provenance: TimestampProvenance
         let decodeOrder: Int
         let pts: Int64
         let dts: Int64
@@ -178,7 +197,8 @@ public enum VideoPacketIndexer {
 
         init(_ packet: Packet, decodeOrder: Int) {
             self.decodeOrder = decodeOrder
-            pts = packet.rawPTS ?? packet.rawDTS ?? 0
+            byteSize = packet.size
+            (pts, provenance) = VideoPacketIndexer.timestamp(pts: packet.rawPTS, dts: packet.rawDTS)
             dts = packet.rawDTS ?? pts
             duration = packet.rawDuration
             isKeyframe = packet.isKeyframe
@@ -264,7 +284,9 @@ public enum VideoPacketIndexer {
                 dts: item.dts,
                 duration: duration,
                 isKeyframe: item.isKeyframe,
-                flags: item.flags
+                flags: item.flags,
+                byteSize: item.byteSize,
+                timestampProvenance: item.provenance
             ))
         }
         let startTimePTS = streamStart ?? entries.first?.pts ?? 0

@@ -5,7 +5,7 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 
 | Layer | File Path | Key Symbols / Responsibilities |
 | --- | --- | --- |
-| CReelDeps | `Sources/CReelDeps/include/CReelDeps.h` | Vendored C imports including libavfilter graph, buffer source and sink APIs |
+| CReelDeps | `Sources/CReelDeps/include/CReelDeps.h` | Vendored C imports including libavfilter graph, buffer source and sink APIs, Dolby Vision and HDR10+ side data |
 | ReelEngine | `Sources/ReelEngine/PlaybackEngine.swift` | `PlaybackEngine` (synchronizer clock, seek, tracks), `EngineCounters` |
 | ReelEngine | `Sources/ReelEngine/PlaybackEngine+Embedded.swift`, `+TimelineAudio.swift` | Embedded seams for PsychoFrame, `ExternalAudioInput` |
 | ReelEngine | `Sources/ReelEngine/Demuxer.swift`, `PacketStore.swift`, `SeekExecutor.swift` | `Demuxer`, reader `MediaSource`, `InputFormatOptions`, `Packet`, seek landing |
@@ -25,9 +25,15 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | PsychoFrame | `Sources/PsychoFrame/PsychoFrameController+Subtitles.swift` | `setLiveASSOverride`, `registerFonts`, `selectSubtitleTrack`, `setSubtitleVisibility` |
 | PsychoFrame | `Sources/PsychoFrame/PsychoFrameController+Viewport.swift`, `ViewportGeometry.swift` | `teardown()`, `CropMode`, `AspectMode`, `ViewportDisplayPolicy`, `ViewportTransform` |
 | PsychoFrame | `Sources/PsychoFrame/PsychoFrameViewport.swift`, `SubtitleOverlayHost.swift` | Chromeless SwiftUI viewport and SDR subtitle layer |
-| PsychoFrame | `Sources/PsychoFrame/PlaybackClock.swift`, `RationalTime.swift`, `VideoPacketIndex.swift` | `PlaybackClock.times(every:)`, exact PTS, frame and keyframe lookup |
+| PsychoFrame | `Sources/PsychoFrame/PlaybackClock.swift`, `RationalTime.swift`, `VideoPacketIndex.swift` | `PlaybackClock.times(every:)`, exact PTS, packet size, picture type, timestamp provenance, frame and keyframe lookup |
 | PsychoFrame | `Sources/PsychoFrame/GOPRingBuffer.swift`, `TappedVideoFrame.swift`, `FrameCapture.swift` | GOP cache, zero-copy frame tap, `captureFrame(atMs:includeSubtitles:)` |
 | PsychoFrame | `Sources/PsychoFrame/VideoMetadata.swift`, `PlaybackTelemetry.swift`, `ColorOverride.swift` | `FrameMetadata`, `ActivePipelineInfo`, `PlaybackDiagnostics`, `ColorOverride` |
+| PsychoFrame | `Sources/PsychoFrame/FrameIdentity.swift`, `ProcessingProvenance.swift` | `FrameIdentity`, source fields, timestamp confidence, `ProcessingProvenance`, `MeasurementDomain` |
+| PsychoFrame | `Sources/PsychoFrame/CapabilityStatus.swift`, `ResourceBudget.swift` | `CapabilityReport`, typed availability, `ResourceBudgetConfiguration`, `ResourceBudgetCoordinator` |
+| PsychoFrame | `Sources/PsychoFrame/VideoMetadata.swift`, `ColorOverride.swift` | Six-field `ColorMetadata`, `ColorMetadataProvenance`, chroma siting, field order and geometry |
+| PsychoFrame | `Sources/PsychoFrame/DolbyVisionMetadata.swift` | Owned RPU, NLQ, Level 1 and 5, `DolbyVisionProcessingStage`, `HDR10PlusMetadata` and FFmpeg copies |
+| PsychoFrame | `Sources/PsychoFrame/SoftwareVideoFrame.swift`, `HostPixelBufferInput.swift` | Owned planes, all-plane SHA-256, still storage validation and linear luminance |
+| PsychoFrame | `Sources/PsychoFrame/Timecode.swift` | `RationalFrameRate`, `Timecode`, SMPTE drop-frame and container offsets |
 | PsychoFrame | `Sources/PsychoFrame/HDROutput.swift` | `hdrOutputEnabled` layer seam: `HDROutputMode`, `HDROutputLayerPolicy` (EDR on, SDR tone map off) |
 | PsychoFrame | `Sources/PsychoFrame/PlaybackRange.swift`, `PlaybackComparison.swift`, `TimelineAudio.swift` | `playRange`, A/B source swap, external audio, peaks, step bursts |
 | PsychoFrame | `Sources/PsychoFrame/LiveASSEngine.swift`, `SubtitleTypes.swift`, `EmbeddedSubtitleStream.swift` | Per-player libass, `LiveASSSlot`, `RenderedSubtitleRect` |
@@ -57,6 +63,8 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | scripts | `scripts/package-harness-app.sh` | Builds `build/PsychoFrameHarness.app` (Info.plist, `.icns`, ad-hoc seal) |
 | scripts | `scripts/check.sh`, `accept.sh`, `bundle.sh`, `release.sh`, `shots.sh` | Upstream Reel app gates; skipped paths, not part of Psycho Frame |
 | Tests | `Tests/PsychoFrameTests/DepsFilterCapabilitiesTests.swift` | Flavor-specific filter lookup, PGS/DVD and SUP, zscale RGB and 10-bit fieldmatch graphs |
+| Tests | `Tests/PsychoFrameTests/TimecodeTests.swift`, `PacketIndexExtensionTests.swift` | Exact timecode labels, offsets and demux timestamp fallbacks |
+| Tests | `Tests/PsychoFrameTests/ColorAndDolbyVisionTests.swift`, `SoftwareFrameAndIdentityTests.swift` | Synthetic HDR side data, still inputs, provenance, planes, capability gates and shared eviction |
 | Tests | `Tests/PsychoFrameTests/` | Swift Testing suites per feature; `SyntheticDVDFixture.swift` and `SyntheticBDMVFixture.swift` are shared with the harness |
 | Tests | `Tests/ReelCoreTests/`, `Tests/ReelEngineTests/` | Upstream suites; run ReelEngineTests only for engine changes |
 | Tests | `Tests/ReelTests/`, `Tests/ReelUITests/` | Upstream app tests, outside the manifest |

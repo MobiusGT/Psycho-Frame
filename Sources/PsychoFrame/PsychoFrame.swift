@@ -2,7 +2,7 @@ import CReelDeps
 import Foundation
 
 /// Licensing and dependency flavor used to compile the vendored FFmpeg stack.
-public enum PsychoFrameBuildFlavor: String, Sendable, Hashable, CaseIterable {
+public enum PsychoFrameBuildFlavor: String, Sendable, Hashable, Codable, CaseIterable {
     /// GPL-3.0 FFmpeg (`--enable-gpl --enable-version3` with `libdvdread` and `libdvdnav`).
     case gpl
     /// LGPL 2.1+ FFmpeg without GPL-only modules (such as `VIDEO_TS` catalog support).
@@ -10,7 +10,7 @@ public enum PsychoFrameBuildFlavor: String, Sendable, Hashable, CaseIterable {
 }
 
 /// Opt-in bespoke capabilities exposed by Psycho Frame. All default to disabled (zero runtime cost).
-public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
+public enum PsychoFrameCapability: String, Sendable, Hashable, Codable, CaseIterable {
     /// Demux-only packet and keyframe index built in the background after the first frame lands.
     /// Enables ``PsychoFrameController/packetIndex``, frame-exact lookup, and CFR or VFR detection.
     case packetIndex
@@ -51,6 +51,18 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     case backgroundKeyframeThumbnailStrip
     /// Declares luma checksum intent only. Hashing runs when you call ``TappedVideoFrame/lumaChecksum()``.
     case headlessLumaFrameChecksum
+    /// Concurrent Metal frame access from two sources.
+    case dualSourceMetalTap
+    /// Automatic alignment of comparison sources.
+    case autoAlignment
+    /// HDR still-image export.
+    case hdrStillExport
+    /// Waveform and other video scopes.
+    case videoScopes
+    /// Batch inspection of ASS subtitle events.
+    case assBatchInspection
+    /// Extraction of bitmap subtitle pictures.
+    case bitmapSubtitleExtraction
 
     /// Shorthand alias for `.zeroCopyYCbCrFrameTap`.
     public static let frameTap: PsychoFrameCapability = .zeroCopyYCbCrFrameTap
@@ -74,6 +86,16 @@ public enum PsychoFrameCapability: String, Sendable, Hashable, CaseIterable {
     public var requiresGPLFlavor: Bool {
         self == .videoTSCatalog
     }
+}
+
+/// AV1 grain synthesis request for inspection decoders.
+public enum AV1FilmGrainPolicy: String, Sendable, Hashable, Codable {
+    /// Request synthesis when parameters are present.
+    case apply
+    /// Request the picture before synthesis.
+    case bypass
+    /// Leave the decoder default unchanged.
+    case `default`
 }
 
 /// How the player decodes video.
@@ -172,6 +194,11 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
     /// Psycho Frame never bundles or downloads `libdvdcss`; when `nil`, standard macOS paths are checked.
     public let dvdCSSLibraryPath: URL?
 
+    /// Optional shared inspection limits. No coordinator is allocated by default.
+    public let resourceBudget: ResourceBudgetConfiguration?
+    /// AV1 inspection decode policy, independent of playback.
+    public let av1FilmGrainPolicy: AV1FilmGrainPolicy
+
     /// Creates a configuration. Out-of-range values are clamped, and a raw decode request through
     /// either `decoderPolicy` or `.rawInterlacedSoftwareDecode` enables both and forces deinterlacing off.
     public init(
@@ -191,7 +218,9 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
         hdrOutputEnabled: Bool = true,
         embeddedSubtitlePolicy: EmbeddedSubtitlePolicy = .off,
         subtitleReferenceWhiteNits: Double = PsychoFrameConfiguration.defaultSubtitleReferenceWhiteNits,
-        dvdCSSLibraryPath: URL? = nil
+        dvdCSSLibraryPath: URL? = nil,
+        resourceBudget: ResourceBudgetConfiguration? = nil,
+        av1FilmGrainPolicy: AV1FilmGrainPolicy = .default
     ) {
         let raw = decoderPolicy == .forceSoftwareRaw || enabledCapabilities.contains(.rawInterlacedSoftwareDecode)
         self.enabledCapabilities = raw ? enabledCapabilities.union([.rawInterlacedSoftwareDecode]) : enabledCapabilities
@@ -215,6 +244,8 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
             ? min(400.0, max(80.0, subtitleReferenceWhiteNits))
             : fallbackNits
         self.dvdCSSLibraryPath = dvdCSSLibraryPath
+        self.resourceBudget = resourceBudget
+        self.av1FilmGrainPolicy = av1FilmGrainPolicy
     }
 
     /// Default configuration with every bespoke feature disabled and system media controls isolated.
