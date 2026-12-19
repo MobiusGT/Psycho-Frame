@@ -43,7 +43,12 @@ stage="$(mktemp -d "$BUILD/package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 headers="$stage/Headers"
 cp -R "$PREFIX/include" "$headers"
+# Keep the tracked bridge as the sole umbrella header for both flavors.
 cp "$BRIDGE/include/CReelDeps.h" "$BRIDGE/include/module.modulemap" "$headers/"
+for header in libavfilter/{avfilter,buffersink,buffersrc}.h libavutil/{dovi_meta,hdr_dynamic_metadata}.h; do
+  [ -f "$headers/$header" ] || fail "Missing staged header: $header"
+  grep -Fxq "#include <$header>" "$headers/CReelDeps.h" || fail "CReelDeps.h missing $header"
+done
 echo "#define PSYCHOFRAME_DEPS_IS_GPL $is_gpl" > "$headers/PsychoFrameConfig.h"
 
 # Ship the implementation of the bridge with its module map, including reel_err_string etc.

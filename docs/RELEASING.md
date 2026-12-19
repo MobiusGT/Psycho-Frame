@@ -9,22 +9,18 @@ only the release tuple in `Package.swift` changed. Keep `release = nil` on
 
 Use **Build PsychoFrameDeps** in GitHub Actions on the reviewed revision.
 The arm64 xcode-27 runner needs Swift 6.4, Python 3 and Homebrew. The publishing
-job needs permission to write releases and create tags.
+job needs permission to write releases and create dependency tags.
 
-1. Choose the flavor. An empty `release_tag` builds and checks the XCFramework
-   and uploads workflow artifacts only. Use this for a dry run or to stage
-   a ZIP and its matching `.sha256` for separate publication.
-2. For the combined workflow, enter a fresh dependency tag such as
-   `deps-0.3.0` for the zimg, libavfilter and SUP baseline. The workflow checks
-   the bridge, symbols and checksum, publishes the assets on the dependency
-   release, then pushes the matching SwiftPM tag (`v0.3.0`). A nonempty input
-   requests both stages. It can add assets to a published release only if the
-   names are free.
-3. To publish in separate stages, upload the two files from the artifact-only
-   run to a dedicated `deps-X.Y.Z` release at the reviewed revision. Keep the
-   original file names. Once the release is public, follow the tag-only steps
-   below. If publication stopped after uploading the assets, verify those
-   assets and resume at the same step. Never replace assets or move tags.
+1. Set `flavor` to `all` (default) for both GPL and LGPL, or select `gpl` or
+   `lgpl` for one archive. Leave `release_tag` empty for workflow artifacts
+   only. Each build checks the headers, bridge symbols and SwiftPM checksum.
+2. To publish, set `release_tag` to a dependency tag such as `deps-0.3.0` for
+   the zimg, libavfilter and SUP baseline. After all selected builds succeed,
+   the workflow rechecks the checksums and publishes each ZIP and its
+   `.sha256` to that release. An existing published release can accept new
+   asset names only. Never replace assets or move tags.
+3. Verify the published assets, then follow the tag-only steps below. The
+   workflow leaves the SwiftPM manifest and library version tags unchanged.
 
 ## Tag-only release using published dependencies
 

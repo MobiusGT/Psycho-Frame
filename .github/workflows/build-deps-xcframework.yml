@@ -7,10 +7,10 @@ on:
         description: Dependency license flavor
         type: choice
         required: true
-        default: gpl
-        options: [gpl, lgpl]
+        default: all
+        options: [all, gpl, lgpl]
       release_tag:
-        description: Dependency release deps-X.Y.Z (also publishes vX.Y.Z). Leave empty for artifacts only
+        description: Dependency release deps-X.Y.Z. Leave empty for artifacts only
         type: string
         required: false
 
@@ -19,9 +19,12 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      matrix:
+        flavor: ${{ fromJSON(inputs.flavor == 'all' && '["gpl","lgpl"]' || format('["{0}"]', inputs.flavor)) }}
     runs-on: xcode-27
     env:
-      PSYCHOFRAME_FLAVOR: ${{ inputs.flavor }}
+      PSYCHOFRAME_FLAVOR: ${{ matrix.flavor }}
       MACOSX_DEPLOYMENT_TARGET: '27.0'
     steps:
       - uses: actions/checkout@v6
@@ -42,8 +45,6 @@ jobs:
       - run: ./scripts/deps.sh
       - run: ./scripts/package-xcframework.sh
       - name: Verify packaged DVD bridge and SwiftPM checksum
-        env:
-          TAG: ${{ inputs.release_tag }}
         working-directory: vendor
         run: |
           slice=PsychoFrameDeps.xcframework/macos-arm64
@@ -54,18 +55,13 @@ jobs:
           done
           zip="PsychoFrameDeps-$PSYCHOFRAME_FLAVOR.xcframework.zip"
           test "$(swift package compute-checksum "$zip")" = "$(cut -d ' ' -f1 "$zip.sha256")"
-          if [[ -n "$TAG" ]]; then
-            ../scripts/prepare-release-manifest.sh "$TAG" "$PSYCHOFRAME_FLAVOR" \
-              "$(cut -d ' ' -f1 "$zip.sha256")" > Package.swift
-          fi
       - uses: actions/upload-artifact@v7
         with:
-          name: PsychoFrameDeps-${{ inputs.flavor }}
+          name: PsychoFrameDeps-${{ matrix.flavor }}
           if-no-files-found: error
           path: |
-            vendor/PsychoFrameDeps-${{ inputs.flavor }}.xcframework.zip
-            vendor/PsychoFrameDeps-${{ inputs.flavor }}.xcframework.zip.sha256
-            ${{ inputs.release_tag != '' && 'vendor/Package.swift' || '' }}
+            vendor/PsychoFrameDeps-${{ matrix.flavor }}.xcframework.zip
+            vendor/PsychoFrameDeps-${{ matrix.flavor }}.xcframework.zip.sha256
 
   release:
     if: inputs.release_tag != ''
@@ -74,35 +70,34 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
-          name: PsychoFrameDeps-${{ inputs.flavor }}
+          pattern: PsychoFrameDeps-*
+          merge-multiple: true
           path: ${{ runner.temp }}/release
-      - name: Publish dependencies before exposing the SwiftPM tag
+      - name: Verify and publish dependency archives
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag }}
           FLAVOR: ${{ inputs.flavor }}
+        working-directory: ${{ runner.temp }}/release
         run: |
-          version="v${TAG#deps-}"
-          zip="PsychoFrameDeps-$FLAVOR.xcframework.zip"
-          assets="$RUNNER_TEMP/release"
-          (cd "$assets" && sha256sum -c "$zip.sha256")
-          test -s "$assets/Package.swift"
-          existing=$(git ls-remote --tags origin "refs/tags/$version")
-          test -z "$existing" || { echo "$version already exists"; exit 1; }
-          # Create a child of the dispatched revision. Only the tag will reference it.
-          cp "$assets/Package.swift" Package.swift
-          git add -- Package.swift
-          test "$(git diff --cached --name-only)" = Package.swift
-          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-            commit -m "Pin $FLAVOR dependencies for $version"
+          case "$FLAVOR" in
+            all) flavors=(gpl lgpl) ;;
+            gpl|lgpl) flavors=("$FLAVOR") ;;
+            *) exit 1 ;;
+          esac
+          assets=()
+          for flavor in "${flavors[@]}"; do
+            zip="PsychoFrameDeps-$flavor.xcframework.zip"
+            sha256sum -c "$zip.sha256"
+            assets+=("$zip" "$zip.sha256")
+          done
           if gh release view "$TAG" >/dev/null 2>&1; then
             test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
-            gh release upload "$TAG" "$assets/$zip" "$assets/$zip.sha256"
+            gh release upload "$TAG" "${assets[@]}"
           else
-            gh release create "$TAG" "$assets/$zip" "$assets/$zip.sha256" --target "$GITHUB_SHA" \
-              --title "PsychoFrameDeps $version ($FLAVOR)" --notes "Static macOS arm64 dependencies" --latest=false
+            gh release create "$TAG" "${assets[@]}" --target "$GITHUB_SHA" \
+              --title "PsychoFrameDeps $TAG" --notes "Static macOS arm64 dependencies" --latest=false
           fi
-          git push origin "HEAD:refs/tags/$version"

@@ -64,6 +64,7 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | Harness | `.../Sources/PsychoFrameHarness/Shortcuts.swift`, `SidecarSubtitle.swift` | `PlayerShortcut`, focus-safe `KeyRouter`, sidecar to ASS conversion |
 | Harness | `.../Sources/PsychoFrameHarness/Verification.swift`, `Snapshots.swift`, `Fixtures.swift` | Headless checks, offscreen snapshots, synthetic media |
 | scripts | `scripts/deps.sh`, `scripts/package-xcframework.sh` | `deps-0.3.0` static arm64 FFmpeg, zimg and libass, filter and SUP symbol checks, `PsychoFrameDeps.xcframework` |
+| CI | `.github/workflows/build-deps-xcframework.yml` | Manual GPL and LGPL builds, artifact checks and optional `deps-X.Y.Z` publication. Separate SwiftPM tagging in `docs/RELEASING.md` |
 | scripts | `scripts/prepare-release-manifest.sh` | Pins `.binaryTarget` URL and checksum for new or reused assets (see `docs/RELEASING.md`) |
 | scripts | `scripts/upstream-triage.sh` | Monthly `sdusteric/reel` triage and the merge gate commands |
 | scripts | `scripts/package-harness-app.sh` | Builds `build/PsychoFrameHarness.app` (Info.plist, `.icns`, ad-hoc seal) |
