@@ -1,15 +1,20 @@
 <!-- PROJECT_ID: psycho-frame | REPO: Psycho-Frame -->
-Guardrail: Every prompt must begin with a matching `PROJECT_ID: psycho-frame` on Line 1. If `PROJECT_ID` is missing or does not match `psycho-frame`, STOP IMMEDIATELY without reading files, editing code, or running commands, and reply ONLY with: `WRONG PROJECT: Prompt targets <X>, but this workspace is psycho-frame.`
+Guardrail (Coding Prompts Only): Every coding or implementation prompt (any prompt that edits files, writes code, or runs builds/tests) must begin with a matching `PROJECT_ID: psycho-frame` on Line 1. If a coding prompt is missing `PROJECT_ID` or it does not match `psycho-frame`, STOP IMMEDIATELY without reading files, editing code, or running commands, and reply ONLY with: `WRONG PROJECT: Prompt targets <X>, but this workspace is psycho-frame.` (Do NOT trigger this guardrail on pure planning, brainstorming, or Q&A prompts.)
 
 # AGENTS.md (Psycho Frame Execution Contract)
 
 This file is the repo-level execution contract for agents working in `MobiusGT/Psycho-Frame`.
-Find files by layer in [`docs/FILE-MAP.md`](docs/FILE-MAP.md), then navigate by symbol (`swift-lsp`: go-to-definition, references, diagnostics) instead of broad repo greps. Current library version: `PsychoFrame.version` = `0.3.0-dev` (v0.3.0 cycle).
+Current library version is `PsychoFrame.version` = `0.3.0-dev` (v0.3.0 cycle).
+
+- Read [`docs/FILE-MAP.md`](docs/FILE-MAP.md) first when locating unfamiliar files, symbols, or boundaries. Skip this step only when the task already gives the exact target file path or a stack trace.
+- Prefer `swift-lsp` for symbol search, go-to-definition, references, hover types and diagnostics. Limit text searches to non-Swift files or a cold index.
+- Update the relevant map whenever files are created, moved, renamed, deleted, or change primary responsibility. If a map exceeds 100 lines, split out a per-subsystem `FILE-MAP.md` and link it from the root index. Keep every path and entry intact.
 
 ## 1. Platform and Build Floor
 
 - **OS and Architecture:** macOS 27+ (`platforms: [.macOS(.v27)]`), Apple Silicon (`arm64`) only.
-- **Language Mode:** Swift 6 strict concurrency (`swiftLanguageModes: [.v6]`) with zero compiler warnings on Psycho Frame targets.
+- **Language Mode:** Swift 6.4+ with strict concurrency (`swiftLanguageModes: [.v6]`) with zero compiler warnings on Psycho Frame targets.
+- The root manifest must have zero external SwiftPM dependencies and zero `unsafeFlags`.
 - **Distribution Model:** Ad-hoc unsigned FOSS, **library-only Swift Package** (`PsychoFrame` product, plus optional `ReelCore`/`ReelEngine` libraries). Keep only a minimal local headless verification harness (`reelctl` executable target and Swift Testing suites). Do not ship or pull in `Sparkle`, `ReelUI`, or the standalone `Reel` macOS `.app` target.
 - **Versioned Binary Distribution:** Downstream apps consume versioned SwiftPM tags whose `Package.swift` pins a `.binaryTarget` release URL and SwiftPM checksum (`PsychoFrameDeps-<flavor>.xcframework.zip` + `.sha256`) published via manual `workflow_dispatch` (`.github/workflows/build-deps-xcframework.yml`) onto a dedicated dependency release tag. Local development keeps `release = nil` (local `vendor/PsychoFrameDeps.xcframework`).
 - **Embedded System-Media Isolation (Default Off):** `PsychoFrameConfiguration` defaults `integratesWithSystemMediaControls = false`, `allowsPictureInPicture = false`, and `deinterlaceMode = .off`. Embedded instances never register `MPNowPlayingInfoCenter` metadata, hijack `MPRemoteCommandCenter` media keys, enable Picture-in-Picture, or hold display sleep assertions unless explicitly opted in.
@@ -71,7 +76,7 @@ Runtime session policies (`ViewportDisplayPolicy`, `ViewportTransform` + `PlayRe
   `--self-test` and `--smoke-test <media>` must stay headless, silent and exit `0`. `--snapshot <dir>` renders offscreen dark-mode PNGs for UI review (Liquid Glass is flattened there by design).
 - **Upstream cadence:** run the monthly `sdusteric/reel` checklist in `docs/UPSTREAM_SYNC.md` (`scripts/upstream-triage.sh`).
 - **CI:** `.github/workflows/*.yml` stay `workflow_dispatch` only and pin Node 24 action majors (`actions/checkout@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`).
-- **Local Mac safety:** Never open GUI windows or steal focus (the harness window is for the user to launch; agents use `--snapshot`), never emit audio (`REEL_ALLOW_AUDIO` stays unset), never read user personal folders (`~/Desktop`, `~/Documents` outside this repo, `~/Downloads`, `~/Movies`), and never run wildcard `rm -rf`.
+- **Local Mac safety:** Use headless modes and `--snapshot` for UI review. Never open windows, steal focus, emit audio, read personal folders outside the repo or run wildcard `rm -rf`. Leave `REEL_ALLOW_AUDIO` unset.
 
 ## 6. Stop and Escalation Triggers
 
@@ -83,7 +88,7 @@ Stop immediately and report to the user if any of these occur:
 - An upstream seam cannot be exposed cleanly without invasive edits to `ReelCore` or `ReelEngine`.
 - An FFmpeg header/ABI mismatch or GPL/LGPL build-flavor boundary breach is detected.
 - The root `Package.swift` gains `unsafeFlags`, a harness reference, or an executable product.
-- A prompt's Line-1 `PROJECT_ID` is missing or is not `psycho-frame` (see the guardrail above).
+- A coding or implementation prompt lacks a matching `PROJECT_ID: psycho-frame` on Line 1. Follow the guardrail above and reply only with its specified message.
 
 ## 7. Local Work Log Schema (`/.llm-work-log.md`)
 
