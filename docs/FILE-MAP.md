@@ -5,6 +5,7 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 
 | Layer | File Path | Key Symbols / Responsibilities |
 | --- | --- | --- |
+| CReelDeps | `Sources/CReelDeps/include/CReelDeps.h` | Vendored C imports including libavfilter graph, buffer source and sink APIs |
 | ReelEngine | `Sources/ReelEngine/PlaybackEngine.swift` | `PlaybackEngine` (synchronizer clock, seek, tracks), `EngineCounters` |
 | ReelEngine | `Sources/ReelEngine/PlaybackEngine+Embedded.swift`, `+TimelineAudio.swift` | Embedded seams for PsychoFrame, `ExternalAudioInput` |
 | ReelEngine | `Sources/ReelEngine/Demuxer.swift`, `PacketStore.swift`, `SeekExecutor.swift` | `Demuxer`, reader `MediaSource`, `InputFormatOptions`, `Packet`, seek landing |
@@ -44,11 +45,12 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | Harness | `.../Sources/PsychoFrameHarness/Inspector.swift` | Picture (HDR, geometry, color), Tracks, Disc (DVD and BDMV browsers) and Telemetry panes |
 | Harness | `.../Sources/PsychoFrameHarness/Shortcuts.swift`, `SidecarSubtitle.swift` | `PlayerShortcut`, focus-safe `KeyRouter`, sidecar to ASS conversion |
 | Harness | `.../Sources/PsychoFrameHarness/Verification.swift`, `Snapshots.swift`, `Fixtures.swift` | Headless checks, offscreen snapshots, synthetic media |
-| scripts | `scripts/deps.sh`, `scripts/package-xcframework.sh` | Static arm64 FFmpeg and libass, `PsychoFrameDeps.xcframework` (do not edit casually) |
-| scripts | `scripts/prepare-release-manifest.sh` | Pins `.binaryTarget` URL and checksum for a release tag |
+| scripts | `scripts/deps.sh`, `scripts/package-xcframework.sh` | `deps-0.3.0` static arm64 FFmpeg, zimg and libass, filter and SUP symbol checks, `PsychoFrameDeps.xcframework` |
+| scripts | `scripts/prepare-release-manifest.sh` | Pins `.binaryTarget` URL and checksum for new or reused assets (see `docs/RELEASING.md`) |
 | scripts | `scripts/upstream-triage.sh` | Monthly `sdusteric/reel` triage and the merge gate commands |
 | scripts | `scripts/package-harness-app.sh` | Builds `build/PsychoFrameHarness.app` (Info.plist, `.icns`, ad-hoc seal) |
 | scripts | `scripts/check.sh`, `accept.sh`, `bundle.sh`, `release.sh`, `shots.sh` | Upstream Reel app gates; skipped paths, not part of Psycho Frame |
+| Tests | `Tests/PsychoFrameTests/DepsFilterCapabilitiesTests.swift` | Flavor-specific filter lookup, PGS/DVD and SUP, zscale RGB and 10-bit fieldmatch graphs |
 | Tests | `Tests/PsychoFrameTests/` | Swift Testing suites per feature; `SyntheticDVDFixture.swift` and `SyntheticBDMVFixture.swift` are shared with the harness |
 | Tests | `Tests/ReelCoreTests/`, `Tests/ReelEngineTests/` | Upstream suites; run ReelEngineTests only for engine changes |
 | Tests | `Tests/ReelTests/`, `Tests/ReelUITests/` | Upstream app tests, outside the manifest |

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds static FFmpeg + libass (CoreText) for arm64 macOS.
+# Builds static FFmpeg + zimg + libass (CoreText) for arm64 macOS.
 # No Homebrew libraries are linked. Homebrew only supplies build tools
 # (meson, ninja, nasm, pkg-config, autotools) found on PATH.
 #
@@ -24,7 +24,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 PSYCHOFRAME_FLAVOR="${PSYCHOFRAME_FLAVOR:-gpl}"
 [[ "$MACOSX_DEPLOYMENT_TARGET" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "Invalid deployment target" >&2; exit 1; }
 case "$PSYCHOFRAME_FLAVOR" in
-  gpl) FLAVOR_FLAGS=(--enable-gpl --enable-version3 --enable-libdvdread --enable-libdvdnav --enable-demuxer=dvdvideo) ;;
+  gpl) FLAVOR_FLAGS=(--enable-gpl --enable-version3 --enable-libdvdread --enable-libdvdnav --enable-demuxer=dvdvideo --enable-filter=pullup) ;;
   lgpl) FLAVOR_FLAGS=(--disable-gpl --disable-version3 --disable-libdvdread --disable-libdvdnav --disable-demuxer=dvdvideo) ;;
   *) echo "PSYCHOFRAME_FLAVOR must be gpl or lgpl" >&2; exit 1 ;;
 esac
@@ -47,6 +47,8 @@ FRIBIDI_VER=1.0.17
 FRIBIDI_SHA=6949dcde27d41cebad1fd741fcafc36d55a1020d2d872d4a6eb3914caabbada2
 FREETYPE_VER=2.15.0
 FREETYPE_SHA=87c7f1f8699b91e89f773f7dcfa505b044e1dae67f62a55d4e29c3afdcac4fb8
+ZIMG_VER=3.0.6
+ZIMG_SHA=be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577
 DAV1D_VER=1.5.4
 DAV1D_SHA=2abfb0c89212e6e4733a54e0ae509ec00a5b845a6360946f918806e14aedb011
 
@@ -103,7 +105,7 @@ if [ -f "$STAMP" ] && [ "${FORCE:-0}" != 1 ]; then
   echo "Already built ($STAMP). Set FORCE=1 to rebuild."; exit 0
 fi
 
-for tool in meson ninja nasm pkg-config make; do
+for tool in meson ninja nasm pkg-config make autoreconf automake glibtoolize; do
   command -v "$tool" >/dev/null || { echo "missing build tool: $tool" >&2; exit 1; }
 done
 
@@ -114,6 +116,7 @@ fetch libass  "https://github.com/libass/libass/releases/download/$LIBASS_VER/li
 fetch harfbuzz "https://github.com/harfbuzz/harfbuzz/releases/download/$HARFBUZZ_VER/harfbuzz-$HARFBUZZ_VER.tar.xz" "harfbuzz-$HARFBUZZ_VER.tar.xz" $HARFBUZZ_SHA
 fetch fribidi "https://github.com/fribidi/fribidi/releases/download/v$FRIBIDI_VER/fribidi-$FRIBIDI_VER.tar.xz" "fribidi-$FRIBIDI_VER.tar.xz" $FRIBIDI_SHA
 fetch freetype "https://github.com/freetype/freetype/archive/refs/tags/VER-${FREETYPE_VER//./-}.tar.gz" "freetype-$FREETYPE_VER.tar.gz" $FREETYPE_SHA
+fetch zimg    "https://github.com/sekrit-twc/zimg/archive/refs/tags/release-$ZIMG_VER.tar.gz" "zimg-$ZIMG_VER.tar.gz" $ZIMG_SHA
 fetch dav1d   "https://code.videolan.org/videolan/dav1d/-/archive/$DAV1D_VER/dav1d-$DAV1D_VER.tar.bz2" "dav1d-$DAV1D_VER.tar.bz2" $DAV1D_SHA
 
 if [ "$PSYCHOFRAME_FLAVOR" = gpl ]; then
@@ -160,6 +163,14 @@ unpack "dav1d-$DAV1D_VER.tar.bz2" dav1d
     -Denable_tools=false -Denable_tests=false -Denable_examples=false -Dxxhash_muxer=disabled \
   && ninja -C out -j"$JOBS" && ninja -C out install )
 
+step zimg
+unpack "zimg-$ZIMG_VER.tar.gz" zimg
+# zimg.pc defaults to libstdc++ for static consumers. Use Apple's libc++ instead.
+( cd "$BUILD/zimg" && ./autogen.sh \
+  && CXX="$(xcrun -f clang++)" CXXFLAGS="$CFLAGS" STL_LIBS=-lc++ \
+    ./configure --prefix="$PREFIX" --enable-static --disable-shared \
+  && make -j"$JOBS" && make install )
+
 step freetype
 unpack "freetype-$FREETYPE_VER.tar.gz" freetype
 ( cd "$BUILD/freetype" && meson setup out "${MESON_COMMON[@]}" \
@@ -200,6 +211,8 @@ if [ "$PSYCHOFRAME_FLAVOR" = gpl ]; then
     && ninja -C out -j"$JOBS" && ninja -C out install )
 fi
 
+# FFmpeg 9.1 always registers buffer, buffersink, abuffer and abuffersink.
+# split keeps a high-bit-depth clean source alongside fieldmatch's 8-bit analysis.
 step ffmpeg
 unpack "ffmpeg-$FFMPEG_VERSION.tar.xz" ffmpeg
 for patch in "${FFMPEG_PATCHES[@]}"; do
@@ -209,15 +222,17 @@ done
 ( cd "$BUILD/ffmpeg" && ./configure \
     --prefix="$PREFIX" --arch=arm64 --target-os=darwin \
     --cc="$CC" --extra-cflags="$CFLAGS" --extra-ldflags="$LDFLAGS" \
-    --enable-static --disable-shared --disable-programs --disable-avdevice --disable-avfilter --disable-doc --disable-debug \
+    --enable-static --disable-shared --disable-programs --disable-avdevice --enable-avfilter --disable-doc --disable-debug \
     --disable-autodetect --disable-network --disable-xlib --disable-sdl2 \
     --enable-iconv --enable-zlib --enable-bzlib --pkg-config-flags=--static \
     --disable-everything "${FLAVOR_FLAGS[@]}" \
+    --enable-libzimg \
+    --enable-filter=zscale,bwdif,setpts,detelecine,fieldmatch,decimate,split,fps,dejudder,format,scale,crop,aresample \
     --enable-muxer=matroska,mov,mp4,mpegts \
     --enable-avcodec --enable-avformat --enable-avutil --enable-swresample --enable-swscale \
     --enable-videotoolbox --enable-audiotoolbox \
     --enable-protocol=file \
-    --enable-demuxer=matroska,mov,mpegts,mpegps,mpegvideo,h264,hevc,flv,avi,ogg,wav,mp3,aac,flac,srt,ass,webvtt,concat \
+    --enable-demuxer=matroska,mov,mpegts,mpegps,mpegvideo,h264,hevc,flv,avi,ogg,wav,mp3,aac,flac,srt,ass,webvtt,concat,sup \
     --enable-parser=h264,hevc,vp9,av1,mpegvideo,aac,ac3,opus,mpegaudio,flac,dca,dvdsub \
     --enable-decoder=h264,hevc,vp9,av1,libdav1d,mpeg4,msmpeg4v3,mpeg2video,vc1,flv,ffv1,utvideo,prores \
     --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox,av1_videotoolbox,mpeg2_videotoolbox,mpeg4_videotoolbox \

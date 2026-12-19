@@ -4,7 +4,7 @@ Guardrail: Every prompt must begin with a matching `PROJECT_ID: psycho-frame` on
 # AGENTS.md (Psycho Frame Execution Contract)
 
 This file is the repo-level execution contract for agents working in `MobiusGT/Psycho-Frame`.
-Find files by layer in [`docs/FILE-MAP.md`](docs/FILE-MAP.md), then navigate by symbol (`swift-lsp`: go-to-definition, references, diagnostics) instead of broad repo greps. Current library version: `PsychoFrame.version` = `0.2.0-dev` (v0.2.0 cycle).
+Find files by layer in [`docs/FILE-MAP.md`](docs/FILE-MAP.md), then navigate by symbol (`swift-lsp`: go-to-definition, references, diagnostics) instead of broad repo greps. Current library version: `PsychoFrame.version` = `0.3.0-dev` (v0.3.0 cycle).
 
 ## 1. Platform and Build Floor
 
@@ -43,10 +43,11 @@ Runtime session policies (`ViewportDisplayPolicy`, `ViewportTransform` + `PlayRe
 
 - **Static Vendor Packaging:** Static `arm64` vendor dependencies live in `PsychoFrameDeps.xcframework` (no local `vendor/prefix` paths or `.unsafeFlags` in `Package.swift`).
 - **Never import Homebrew FFmpeg headers:** Swift's Clang importer must only see the repo's vendored headers. Homebrew FFmpeg headers have a different struct layout and cause runtime `SIGBUS`.
+- **Native baseline for the 0.3.0 cycle:** `deps-0.3.0` adds static libzimg 3.0.6, the FFmpeg 9.1 libavfilter allowlist and standalone `sup` demuxing in both flavors. Keep `pullup` GPL-only. For 10-bit IVTC, split before converting the analysis branch to 8-bit and pass the clean branch to `fieldmatch=ppsrc=1`.
 - **GPL/LGPL Build-Flavor Seam:** v1 builds GPL-3.0 FFmpeg (`--enable-gpl --enable-version3` with `libdvdread` and `libdvdnav` for `VIDEO_TS`) behind an explicit build-flavor seam (`gpl` vs. `lgpl`) so a future dual LGPL/GPL (`Option C`) release can omit GPL-only components cleanly.
 - **Flavor detection:** `PsychoFrame.buildFlavor` must read `psychoframe_deps_is_gpl()` from the linked archive. Keep filesystem probes and flavor compiler flags out of `Package.swift`.
 - **Modern FFmpeg C APIs Only:** Target FFmpeg 8/9 non-deprecated C APIs. Do not introduce deprecated codec, channel-layout, or side-data APIs.
-- **License Allowlist:** Psycho Frame and its C bridge are MIT. Static vendor code may only be FFmpeg (GPL-3.0-or-later `gpl` flavor or LGPL-2.1-or-later `lgpl` flavor), dav1d (BSD-2-Clause), libass (ISC), FreeType (FTL option), FriBidi (LGPL-2.1-or-later), HarfBuzz (Old MIT), and, in the `gpl` flavor only, libdvdread and libdvdnav (GPL-2.0-or-later). Never bundle or download `libdvdcss` (runtime user install only), never `--enable-nonfree`, and update `THIRD_PARTY_LICENSES.md` in the same change as any dependency edit.
+- **License Allowlist:** Psycho Frame and its C bridge are MIT. Static vendor code may only be FFmpeg (GPL-3.0-or-later `gpl` flavor or LGPL-2.1-or-later `lgpl` flavor), dav1d (BSD-2-Clause), libass (ISC), FreeType (FTL option), FriBidi (LGPL-2.1-or-later), HarfBuzz (Old MIT), zimg (WTFPL), and, in the `gpl` flavor only, libdvdread and libdvdnav (GPL-2.0-or-later). Never bundle or download `libdvdcss` (runtime user install only), never `--enable-nonfree`, and update `THIRD_PARTY_LICENSES.md` in the same change as any dependency edit.
 
 ## 5. Verification Commands and Safety Rules
 

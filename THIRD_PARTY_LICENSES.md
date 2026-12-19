@@ -3,13 +3,15 @@
 [scripts/deps.sh](https://github.com/MobiusGT/Psycho-Frame/blob/main/scripts/deps.sh)
 pins the source archives below. The effective license of the default **gpl**
 bundle is **GPL-3.0-or-later**. FFmpeg enables `--enable-gpl --enable-version3`,
-links libdvdread and libdvdnav, and includes the DVD-Video demuxer. The optional
-**lgpl** bundle is **LGPL-2.1-or-later** and omits those libraries and that
-demuxer. Both builds retain MPEG-2 video and DVD subtitle decoding.
+links libdvdread and libdvdnav, and includes the DVD-Video demuxer and pullup filter. The optional
+**lgpl** bundle is **LGPL-2.1-or-later** and omits those libraries, the
+demuxer and pullup. Both builds include zscale, MPEG-2 video, DVD and PGS
+subtitle decoding, and standalone SUP demuxing.
 
 | Static dependency (source archive) | Pinned version | License | Bundled notice in `Licenses/` |
 | --- | --- | --- | --- |
-| [FFmpeg](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) (libavformat, libavcodec, libavutil, libswscale, libswresample) | 9.1 | GPL-3.0-or-later or LGPL-2.1-or-later by flavor | `COPYING.LGPLv2.1`, plus `COPYING.GPLv2` and `COPYING.GPLv3` for gpl |
+| [FFmpeg](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) (libavformat, libavcodec, libavfilter, libavutil, libswscale, libswresample) | 9.1 | GPL-3.0-or-later or LGPL-2.1-or-later by flavor | `COPYING.LGPLv2.1`, plus `COPYING.GPLv2` and `COPYING.GPLv3` for gpl |
+| [zimg](https://github.com/sekrit-twc/zimg/archive/refs/tags/release-3.0.6.tar.gz) | v3.0.6 | WTFPL v2 | `zimg.txt` |
 | [dav1d](https://code.videolan.org/videolan/dav1d/-/archive/1.5.4/dav1d-1.5.4.tar.bz2) | 1.5.4 | BSD-2-Clause | `dav1d.txt` |
 | [libass](https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz) | 0.17.5 | ISC | `libass.txt` |
 | [FreeType](https://github.com/freetype/freetype/archive/refs/tags/VER-2-15-0.tar.gz) | 2.15.0 | FreeType Project License (FTL option) | `FTL.TXT` |
@@ -29,6 +31,26 @@ copy of its upstream `COPYING` file.
 Apple frameworks, zlib, bzip2, iconv and libc++ are system dependencies.
 libdvdread may load a user-installed libdvdcss at runtime. The bundle contains
 no libdvdcss code or headers.
+
+## zimg license
+
+[Upstream zimg](https://github.com/sekrit-twc/zimg) distributes v3.0.6 under the WTFPL.
+
+~~~text
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+                    Version 2, December 2004
+
+ Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>
+
+ Everyone is permitted to copy and distribute verbatim or modified
+ copies of this license document, and changing it is allowed as long
+ as the name is changed.
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. You just DO WHAT THE FUCK YOU WANT TO.
+~~~
 
 ## Rebuilding and distributing
 
