@@ -32,15 +32,17 @@ final class PlaybackTelemetry: VideoObservation {
     let includesFrameDetails: Bool
     var includesPipelineDiagnostics: Bool { pipelineEnabled }
 
+    private let metal: MetalSession?
     private let pipelineEnabled: Bool
     private let clock: (@Sendable () -> CMTime)?
     private let state = Mutex(State())
 
-    init?(_ configuration: PsychoFrameConfiguration, clock: (@Sendable () -> CMTime)? = nil) {
+    init?(_ configuration: PsychoFrameConfiguration, metal: MetalSession? = nil, clock: (@Sendable () -> CMTime)? = nil) {
+        self.metal = metal
         includesFrameDetails = configuration.isEnabled(.frameTelemetry)
         pipelineEnabled = configuration.isEnabled(.pipelineTelemetry)
         self.clock = pipelineEnabled ? clock : nil
-        guard includesFrameDetails || pipelineEnabled else { return nil }
+        guard includesFrameDetails || pipelineEnabled || metal != nil else { return nil }
     }
 
     var latest: FrameMetadata? { state.withLock { $0.frame } }
@@ -77,12 +79,17 @@ final class PlaybackTelemetry: VideoObservation {
             decoderName: (decoder as? SoftwareVideoDecoder)?.codecName ?? "VideoToolbox (\(format.codecName))",
             hardware: pipelineEnabled && (decoder as? VTVideoDecoder)?.usesHardware == true
         )
+        metal?.state.withLock { $0.hardware = decoder is VTVideoDecoder }
         state.withLock { $0.stream = stream }
     }
 
     func presented(_ frame: DecodedFrame) {
         guard let stream = state.withLock({ $0.stream }) else { return }
         let metadata = includesFrameDetails ? metadata(frame, stream: stream) : nil
+        if let metal, let sample = metadata ?? self.metadata(frame, stream: stream) {
+            metal.presented(frame, metadata: sample)
+            if !pipelineEnabled && !includesFrameDetails { return }
+        }
         let nowNanos = pipelineEnabled ? DispatchTime.now().uptimeNanoseconds : 0
         let clockTime = pipelineEnabled ? clock?() : nil
         let handler = state.withLock { state -> Handler? in

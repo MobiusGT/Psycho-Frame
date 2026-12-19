@@ -47,7 +47,9 @@ public final class PsychoFrameController {
         }
     }
     /// The demux-only packet index once built (requires ``PsychoFrameCapability/packetIndex``).
-    public private(set) var packetIndex: VideoPacketIndex?
+    public private(set) var packetIndex: VideoPacketIndex? {
+        didSet { metalSession?.state.withLock { $0.index = packetIndex } }
+    }
     /// The Blu-ray catalog of the open playlist, when it was opened with one (requires `.bdmvCatalog`).
     public private(set) var bdmvCatalog: BDMVCatalog?
     /// The fitted video rectangle inside the viewport container, in points with a top-left origin.
@@ -97,6 +99,7 @@ public final class PsychoFrameController {
         didSet {
             guard colorOverride != oldValue else { return }
             observation?.setColorOverride(colorOverride)
+            metalSession?.state.withLock { $0.override = colorOverride }
             scheduleDisplayOverridesSync(reapplyPausedFrame: true)
             scheduleSubtitleRefresh()
         }
@@ -117,6 +120,11 @@ public final class PsychoFrameController {
 
     @ObservationIgnored private(set) var engine: PlaybackEngine?
     @ObservationIgnored var activeSource: MediaSource?
+    @ObservationIgnored var metalSession: MetalSession?
+    @ObservationIgnored var metalTap: MetalFrameTap?
+    @ObservationIgnored var metalBudget: ResourceBudgetCoordinator?
+    @ObservationIgnored var comparisonHandler: (@Sendable (ReferenceComparisonResult) -> Void)?
+    @ObservationIgnored var atomicToken: ComparisonSyncToken?
     @ObservationIgnored var observation: PlaybackTelemetry?
     @ObservationIgnored private var handler: PlaybackTelemetry.Handler?
     @ObservationIgnored private var events: Task<Void, Never>?
@@ -178,7 +186,14 @@ public final class PsychoFrameController {
         self.hdrOutputEnabled = configuration.hdrOutputEnabled
     }
 
+    /// Creates an idle controller sharing admission limits with other inspection sessions.
+    public convenience init(configuration: PsychoFrameConfiguration, resourceBudgetCoordinator: ResourceBudgetCoordinator) {
+        self.init(configuration: configuration)
+        metalBudget = resourceBudgetCoordinator
+    }
+
     isolated deinit {
+        metalSession?.advance()
         cancelActiveRange()
         indexing?.cancel()
         syncTask?.cancel()
@@ -315,7 +330,12 @@ public final class PsychoFrameController {
         if source.isBDMVPlaylist { try requireCapability(.bdmvCatalog) }
         _ = try source.url
         try Task.checkCancellation()
+        let metal = configuration.isEnabled(.dualSourceMetalTap)
+            ? try MetalSession(configuration: configuration, revision: openRevision &+ 1, tap: metalTap, budget: metalBudget) : nil
         try staging?.acquire()
+        metalSession?.advance()
+        metalSession = metal
+        atomicToken = nil
         openRevision &+= 1
         let previousStaging = dvdStaging
         dvdStaging = staging
@@ -338,7 +358,7 @@ public final class PsychoFrameController {
 
         let player = PlaybackEngine(configuration: configuration.engineSettings)
         let sync = player.synchronizer
-        let telemetry = PlaybackTelemetry(configuration, clock: { sync.currentTime() })
+        let telemetry = PlaybackTelemetry(configuration, metal: metal, clock: { sync.currentTime() })
         telemetry?.setHandler(handler)
         observation = telemetry
         engine = player
@@ -375,6 +395,10 @@ public final class PsychoFrameController {
                 catalog: catalog, bdmvCatalog: bdmvCatalog, dvdCSSLibraryPath: configuration.dvdCSSLibraryPath
             )
             try Task.checkCancellation()
+            if let metal {
+                let timeline = target.inputFormat?.playItems
+                metal.state.withLock { $0.timeline = timeline }
+            }
             await player.attach(displayLayer: targetLayer)
             if let telemetry { await player.setVideoObservation(telemetry) }
             await player.setVolume(initialVolume)
@@ -432,6 +456,17 @@ public final class PsychoFrameController {
                 left: cropInsets.left,
                 right: cropInsets.right
             )
+            if let metal, let stream = info.videoStreamIndex {
+                let width = landed?.width ?? 0
+                let height = landed?.height ?? 0
+                let crop = sourcePixelCrop
+                let rect = VideoCropRect(x: crop.left, y: crop.top, width: width - crop.left - crop.right,
+                                         height: height - crop.top - crop.bottom)
+                metal.state.withLock { value in
+                    value.source = .init(media: source, stream: Int(stream), base: base, start: resolvedStartPTS,
+                                         color: streamColor, crop: crop == .zero ? nil : rect, timeline: value.timeline)
+                }
+            }
             if configuration.ringBufferEnabled {
                 let buffer = GOPRingBuffer(
                     maxFrames: configuration.gopRingBufferMaxFrames,
@@ -469,9 +504,14 @@ public final class PsychoFrameController {
             }
             try Task.checkCancellation()
             guard engine === player else { throw CancellationError() }
+            if let metal, let landed, let entry = makeRingEntry(from: landed) {
+                metal.stopped(entry.makeTappedFrame(colorOverride: colorOverride), token: metal.advance())
+            }
             return info
         } catch {
             if engine === player {
+                metalSession?.advance()
+                metalSession = nil
                 cancelIndexing()
                 dvdStaging = nil
                 resetTimeline()
@@ -545,6 +585,8 @@ public final class PsychoFrameController {
         cancelCoalescedSeek()
         guard let engine, opening == nil else { return }
         burstPlayer?.stop()
+        atomicToken = nil
+        metalSession?.advance(playing: true)
         if networkIndex { cancelIndexing() }
         // Evict all GOP ring-buffer frames on Pause -> Play so normal playback carries zero extra footprint.
         ringBuffer?.evictAll()
@@ -566,6 +608,8 @@ public final class PsychoFrameController {
 
     func pauseTransport() async {
         guard let engine, opening == nil else { return }
+        atomicToken = nil
+        let token = metalSession?.advance()
         await engine.pause()
         await updateState(from: engine)
         guard self.engine === engine else { return }
@@ -573,6 +617,9 @@ public final class PsychoFrameController {
         if networkIndex { startIndexing() }
         await syncFollowers(force: true)
         if let shown = await engine.currentShownFrame(), self.engine === engine {
+            if let token, let entry = makeRingEntry(from: shown) {
+                metalSession?.stopped(entry.makeTappedFrame(colorOverride: colorOverride), token: token)
+            }
             activeFrameRawPTS = rawPTS(for: shown)
             if let ringBuffer, let entry = makeRingEntry(from: shown) {
                 ringBuffer.seedSingle(entry, atStartOfStream: entry.pts.rawPTS <= streamStartPTS)
@@ -590,6 +637,8 @@ public final class PsychoFrameController {
     }
 
     func seekTransport(_ time: CMTime, revision: UInt64? = nil) async throws {
+        atomicToken = nil
+        let token = metalSession?.advance(playing: playbackState == .playing)
         let myRevision = revision ?? beginSeekGeneration(targetSeconds: clampedSecondsIfValid(time))
         defer {
             if self.seekRevision == myRevision {
@@ -611,6 +660,10 @@ public final class PsychoFrameController {
               self.engine === engine,
               self.seekRevision == myRevision else { throw CancellationError() }
         if let landed, playbackState != .playing {
+            if let token, let entry = makeRingEntry(from: landed) {
+                metalSession?.stopped(entry.makeTappedFrame(colorOverride: colorOverride), token: token,
+                                      refineRaw: revision == nil)
+            }
             let landedRaw = rawPTS(for: landed)
             activeFrameRawPTS = landedRaw
             if let ringBuffer {
@@ -703,6 +756,9 @@ public final class PsychoFrameController {
 
     /// Closes the media and returns to idle. The mounted viewport and subtitle layer stay attached.
     public func close() async {
+        atomicToken = nil
+        metalSession?.advance()
+        metalSession = nil
         openRevision &+= 1
         cancelIndexing()
         let staging = dvdStaging
@@ -800,7 +856,7 @@ extension PsychoFrameConfiguration {
         var settings = PlaybackEngine.Configuration(
             audioMode: audioOutputEnabled ? .playback : .headless,
             environment: ReelEnvironment(["REEL_IINA_WATCH_LATER": ""]),
-            hardwareDecoding: decoderPolicy == .automatic,
+            hardwareDecoding: decoderPolicy != .forceSoftwareRaw,
             keyframePreview: false, preventsDisplaySleep: false, generatesThumbnails: false,
             discoversExternalSubtitles: false, prefetchesSubtitles: false, hybridDecoding: false
         )

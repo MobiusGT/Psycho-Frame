@@ -104,7 +104,12 @@ public enum DecoderPolicy: Sendable, Hashable {
     case automatic
     /// Decode with libavcodec, preserving fields and native YCbCr samples.
     case forceSoftwareRaw
+    /// Prefer hardware for motion and refine stopped Metal presentations with one native software decode.
+    case hardwarePlayRawPause
 }
+
+/// Alternative spelling for the controller video decode policy.
+public typealias DecodePolicy = DecoderPolicy
 
 /// Time-pitch algorithm used for audio at rates other than 1.0.
 public enum AudioTimePitchPolicy: String, Sendable, Hashable, CaseIterable {
@@ -224,7 +229,7 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
     ) {
         let raw = decoderPolicy == .forceSoftwareRaw || enabledCapabilities.contains(.rawInterlacedSoftwareDecode)
         self.enabledCapabilities = raw ? enabledCapabilities.union([.rawInterlacedSoftwareDecode]) : enabledCapabilities
-        self.decoderPolicy = raw ? .forceSoftwareRaw : .automatic
+        self.decoderPolicy = raw ? .forceSoftwareRaw : decoderPolicy
         self.audioOutputEnabled = audioOutputEnabled
         self.audioTimePitchPolicy = audioTimePitchPolicy
         self.frameStepAudioBurstDuration = frameStepAudioBurstDuration

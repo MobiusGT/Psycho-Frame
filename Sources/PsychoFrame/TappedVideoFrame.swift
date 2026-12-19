@@ -229,7 +229,7 @@ public struct TappedVideoFrame: Sendable {
         }
     }
 
-    private static func avPixelFormat(for cvFormat: OSType) -> AVPixelFormat? {
+    static func avPixelFormat(for cvFormat: OSType) -> AVPixelFormat? {
         switch cvFormat {
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
              kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:

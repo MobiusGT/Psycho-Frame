@@ -35,6 +35,9 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | PsychoFrame | `Sources/PsychoFrame/SoftwareVideoFrame.swift`, `HostPixelBufferInput.swift` | Owned planes, all-plane SHA-256, still storage validation and linear luminance |
 | PsychoFrame | `Sources/PsychoFrame/SourceTransform.swift`, `VideoFilterPipeline.swift` | Rational retiming, bwdif, split high-depth fieldmatch, decimation, zscale and source field tracing |
 | PsychoFrame | `Sources/PsychoFrame/FrameExtractor.swift`, `FrameCapture.swift` | Pull-based off-clock batches, GOP seeking, shared index, libdav1d film grain and cancellation |
+| PsychoFrame | `Sources/PsychoFrame/MetalFrameTap.swift`, `TappedVideoFrame.swift`, `PlaybackTelemetry.swift` | `TappedFrameDescriptor`, `TappedMetalFrame`, video queue, native texture ownership and `DecoderPolicy.hardwarePlayRawPause` refinement |
+| PsychoFrame | `Sources/PsychoFrame/TimelineAlignment.swift`, `PlaybackComparison.swift` | `ComparisonOffset`, `TimelineAlignment`, `AlignmentSegment`, frame matching, `ReferenceComparisonPairer`, `stepBoth` and `seekBoth` |
+| PsychoFrame | `Sources/PsychoFrame/FrameMetrics.swift` | `FrameMetricResult`, vDSP domain conversions, sample-weighted PSNR and global SSIM |
 | PsychoFrame | `Sources/PsychoFrame/VisualScanner.swift` | Single-pass scene cuts, gradient and Sobel signatures and active area estimates |
 | PsychoFrame | `Sources/PsychoFrame/Timecode.swift` | `RationalFrameRate`, `Timecode`, SMPTE drop-frame and container offsets |
 | PsychoFrame | `Sources/PsychoFrame/HDROutput.swift` | `hdrOutputEnabled` layer seam: `HDROutputMode`, `HDROutputLayerPolicy` (EDR on, SDR tone map off) |
@@ -67,6 +70,8 @@ Jump table for agents: find the owning file here, then navigate by symbol (`swif
 | scripts | `scripts/check.sh`, `accept.sh`, `bundle.sh`, `release.sh`, `shots.sh` | Upstream Reel app gates; skipped paths, not part of Psycho Frame |
 | Tests | `Tests/PsychoFrameTests/DepsFilterCapabilitiesTests.swift` | Flavor-specific filter lookup, PGS/DVD and SUP, zscale RGB and 10-bit fieldmatch graphs |
 | Tests | `Tests/PsychoFrameTests/SourceTransformTests.swift`, `FrameExtractorTests.swift` | Synthetic H.264 I_PCM clips, rational timing, 10-bit IVTC, batch work, zscale and visual references |
+| Tests | `Tests/PsychoFrameTests/DualMetalTapTests.swift`, `HybridDecodeTests.swift` | Metal plane layout, capability gate, raw refinement and supersession |
+| Tests | `Tests/PsychoFrameTests/ComparisonSyncTests.swift`, `FrameMetricsTests.swift` | Offset mapping, stale pair rejection, indexed dual transport and analytical metrics |
 | Tests | `Tests/PsychoFrameTests/TimecodeTests.swift`, `PacketIndexExtensionTests.swift` | Exact timecode labels, offsets and demux timestamp fallbacks |
 | Tests | `Tests/PsychoFrameTests/ColorAndDolbyVisionTests.swift`, `SoftwareFrameAndIdentityTests.swift` | Synthetic HDR side data, still inputs, provenance, planes, capability gates and shared eviction |
 | Tests | `Tests/PsychoFrameTests/` | Swift Testing suites per feature; `SyntheticDVDFixture.swift` and `SyntheticBDMVFixture.swift` are shared with the harness |

@@ -164,3 +164,23 @@ public struct SoftwareVideoFrame: Sendable {
         allPlaneSHA256().map { String(format: "%02x", $0) }.joined()
     }
 }
+
+extension SoftwareVideoFrame {
+    // Share the immutable allocation when attaching the presentation request to an off-clock decode.
+    init(sharing frame: Self, identity: FrameIdentity) {
+        self.identity = identity
+        planes = frame.planes
+        chromaSubsampling = frame.chromaSubsampling
+        codedSize = frame.codedSize
+        colorProvenance = frame.colorProvenance
+        hdr10Plus = frame.hdr10Plus
+        dolbyVision = frame.dolbyVision
+        storage = frame.storage
+    }
+
+    func withPlaneBytes(_ index: Int, _ body: (UnsafeRawPointer) -> Void) {
+        storage.withUnsafeBytes { bytes in
+            if let base = bytes.baseAddress { body(base.advanced(by: planes[index].byteOffset)) }
+        }
+    }
+}

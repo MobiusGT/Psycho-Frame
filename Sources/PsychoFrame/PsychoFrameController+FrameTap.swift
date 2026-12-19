@@ -28,7 +28,11 @@ extension PsychoFrameController {
     public func stepFrame(by delta: Int) async throws -> TappedVideoFrame? {
         cancelCoalescedSeek()
         cancelActiveRange()
+        atomicToken = nil
+        if metalSession != nil, playbackState == .playing { await pause() }
+        let token = metalSession?.advance()
         let frame = try await landStep(by: delta)
+        if let token, let frame { metalSession?.stopped(frame, token: token) }
         if subtitleEngine != nil {
             await refreshActiveSubtitles()
         }
@@ -298,11 +302,25 @@ extension PsychoFrameController {
         return anchorRawPTS
     }
 
+    // Stage a verified picture without changing the displayed playhead.
+    func referenceEntry(_ packet: VideoPacketEntry, index: VideoPacketIndex,
+                        token: ComparisonSyncToken) async throws -> GOPRingBuffer.Entry {
+        guard let engine, let ringBuffer, atomicToken == token else { throw CancellationError() }
+        if let entry = ringBuffer.entry(matchingRawPTS: packet.pts, tolerance: 0) { return entry }
+        try await refillRingBufferIndexed(targetIndex: packet.frameIndex, packetIndex: index,
+                                          engine: engine, ringBuffer: ringBuffer, token: token)
+        guard let entry = ringBuffer.entry(matchingRawPTS: packet.pts, tolerance: 0) else {
+            throw ComparisonFailure.missingFrame
+        }
+        return entry
+    }
+
     private func refillRingBufferIndexed(
         targetIndex: Int,
         packetIndex: VideoPacketIndex,
         engine: PlaybackEngine,
-        ringBuffer: GOPRingBuffer
+        ringBuffer: GOPRingBuffer,
+        token: ComparisonSyncToken? = nil
     ) async throws {
         let windowSpan = min(packetIndex.count, ringBuffer.maxFrames)
         let half = (windowSpan - 1) / 2
@@ -324,6 +342,7 @@ extension PsychoFrameController {
         guard self.engine === engine, self.ringBuffer === ringBuffer, playbackState != .playing else {
             throw CancellationError()
         }
+        if let token, atomicToken != token { throw CancellationError() }
         ringBuffer.replaceWindow(
             decoded.entries,
             anchorPTS: packetIndex.entries[targetIndex].pts,
@@ -366,7 +385,7 @@ extension PsychoFrameController {
             demuxer: demuxer,
             format: format,
             parameters: parameters,
-            decoderPolicy: configuration.decoderPolicy,
+            decoderPolicy: configuration.decoderPolicy == .hardwarePlayRawPause ? .automatic : configuration.decoderPolicy,
             deinterlaceEnabled: deinterlaceMode == .automatic,
             includeFrameDetails: configuration.isEnabled(.frameTelemetry) || configuration.decoderPolicy == .forceSoftwareRaw,
             timebase: streamTimebase,
