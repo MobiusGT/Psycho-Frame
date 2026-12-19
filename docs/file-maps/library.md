@@ -11,6 +11,9 @@
 - `PsychoFrameController+Viewport.swift`, `ViewportGeometry.swift` - `teardown()`, `CropMode`, `AspectMode`, `ViewportDisplayPolicy`, `ViewportTransform`
 - `PsychoFrameViewport.swift`, `SubtitleOverlayHost.swift` - Chromeless SwiftUI viewport and SDR subtitle layer
 - `PlaybackClock.swift`, `RationalTime.swift`, `VideoPacketIndex.swift` - `PlaybackClock.times(every:)`, exact PTS, packet size, picture type, timestamp provenance, frame and keyframe lookup
+- `PacketIndexCache.swift` - `PacketIndexCache`, file and disc fingerprints, zlib records, SHA-256 validation, LRU eviction and `indexVideoPacketsCached`
+- `MediaIntegrityScanner.swift` - `streamMediaIntegrity`, `scanMediaIntegrity`, packet timing, decoder checks, issue totals and media selection coding
+- `HDRMetadataTimeline.swift` - `streamHDRMetadataTimeline`, `scanHDRMetadataTimeline`, color transitions, Dolby Vision Level 1 and 5 and HDR10+ scenes
 - `GOPRingBuffer.swift`, `TappedVideoFrame.swift`, `FrameCapture.swift` - GOP cache, zero-copy frame tap, `captureFrame(atMs:includeSubtitles:)`
 - `VideoMetadata.swift`, `PlaybackTelemetry.swift`, `ColorOverride.swift` - `FrameMetadata`, `ActivePipelineInfo`, `PlaybackDiagnostics`, `ColorOverride`
 - `FrameIdentity.swift`, `ProcessingProvenance.swift` - `FrameIdentity`, source fields, timestamp confidence, `ProcessingProvenance`, `MeasurementDomain`

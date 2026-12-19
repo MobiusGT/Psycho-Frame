@@ -15,7 +15,7 @@ public enum KeyframeSearchDirection: Sendable, Hashable, CaseIterable {
 }
 
 /// One demuxed video packet entry in presentation order (zero decode).
-public struct VideoPacketEntry: Sendable, Hashable {
+public struct VideoPacketEntry: Sendable, Hashable, Codable {
     /// 0-based frame number in presentation order.
     public let frameIndex: Int
     /// Presentation timestamp in stream ticks.
@@ -52,7 +52,7 @@ public struct VideoPacketEntry: Sendable, Hashable {
 }
 
 /// Presentation-ordered video packet and keyframe index built without decoding.
-public struct VideoPacketIndex: Sendable, Hashable {
+public struct VideoPacketIndex: Sendable, Hashable, Codable {
     /// Every video packet in presentation order.
     public let entries: [VideoPacketEntry]
     /// Stream time base.

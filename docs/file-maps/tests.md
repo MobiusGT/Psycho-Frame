@@ -10,6 +10,9 @@
 - `ComparisonSyncTests.swift`, `FrameMetricsTests.swift` - Offset mapping, stale pair rejection, indexed dual transport and analytical metrics
 - `AlignmentSolverTests.swift` - Swift AVC/PCM movies, luma windows, FFT shift and drift, held cels, edits, fallback and manual spans
 - `TimecodeTests.swift`, `PacketIndexExtensionTests.swift` - Exact timecode labels, offsets and demux timestamp fallbacks
+- `PacketIndexCacheTests.swift` - Shared AVC movie, exact disk round trips, invalidation, recovery and byte-limited eviction
+- `MediaIntegrityTests.swift` - Packet anomaly and duration references, real demux and decode passes, progress and cancellation
+- `HDRTimelineTests.swift` - Color, active area, luminance and scene references, inclusive sampling and cancellation
 - `ColorAndDolbyVisionTests.swift`, `SoftwareFrameAndIdentityTests.swift` - Synthetic HDR side data, still inputs, provenance, planes, capability gates and shared eviction
 - `StillDecodingTests.swift` - ImageIO PNG, ICC, HEIF, orientation, alpha and malformed image checks
 - `HDRStillExportTests.swift` - Independent PNG chunk, CRC, depth, HDR metadata and quantization checks
