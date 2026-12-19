@@ -81,16 +81,25 @@ final class OfflineVideoReader {
     let video: VideoParameters
     let keyframesOnly: Bool
 
-    init(_ reader: ReelEngine.MediaSource, keyframesOnly: Bool) throws {
+    init(_ reader: ReelEngine.MediaSource, keyframesOnly: Bool, grain: AV1FilmGrainPolicy? = nil) throws {
         guard let index = reader.videoStreamIndex, let stream = reader.stream(index),
               let video = reader.streamInfo(index, video: nil)?.video,
-              let codec = avcodec_find_decoder(stream.pointee.codecpar.pointee.codec_id),
+              let codec = grain != nil && stream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_AV1
+                ? avcodec_find_decoder_by_name("libdav1d") : avcodec_find_decoder(stream.pointee.codecpar.pointee.codec_id),
               let context = avcodec_alloc_context3(codec) else { throw EngineError.noPlayableStream }
         do {
             try FFmpegError.check(avcodec_parameters_to_context(context, stream.pointee.codecpar), "video parameters")
             context.pointee.pkt_timebase = stream.pointee.time_base
             context.pointee.thread_count = 1
             if keyframesOnly { context.pointee.skip_frame = AVDISCARD_NONKEY }
+            if let grain, codec.pointee.id == AV_CODEC_ID_AV1 {
+                // Explicit filmgrain selects dav1d synthesis independently of parameter export.
+                // Its default without export is on. Export also gives per-picture evidence.
+                context.pointee.export_side_data |= AV_CODEC_EXPORT_DATA_FILM_GRAIN
+                guard av_opt_set_int(context.pointee.priv_data, "filmgrain", grain == .bypass ? 0 : 1, 0) >= 0 else {
+                    throw FrameExtractionError.unavailable("libdav1d filmgrain")
+                }
+            }
             try FFmpegError.check(avcodec_open2(context, codec, nil), "offline decoder")
         } catch {
             var owned = Optional(context)
