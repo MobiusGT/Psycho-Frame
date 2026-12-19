@@ -136,7 +136,7 @@ The self-test needs the GPL build, Metal, `ffmpeg` with `libx264`, and `mkvprope
 
 ## AI Disclosure
 
-OpenAI GPT-6.3 Astra, Google Gemini 4 Neon, and Anthropic Claude Opus 5.5 assisted with architecture, implementation, and cross-review.
+Psycho Frame was built with AI assistance from OpenAI GPT-6.3 Astra, Google Gemini 4 Neon, and Anthropic Claude Opus 5.5 for architecture, implementation, and cross-review.
 
 ## Attribution
 
