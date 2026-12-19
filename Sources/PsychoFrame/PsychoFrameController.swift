@@ -870,3 +870,24 @@ extension PsychoFrameConfiguration {
         return settings
     }
 }
+
+extension PsychoFrameController {
+    /// Samples the shown picture by its presentation timestamp on an independent decode cursor.
+    /// Explicit sampling corrections take precedence over the session override.
+    public func sampleCurrentFrameColor(at normalizedPoint: CGPoint,
+                                        options: ColorSampleOptions = .init()) async throws -> SampledFrameColor {
+        guard let engine, let source = activeSource, opening == nil else { throw EngineError.notOpen }
+        let revision = seekRevision
+        guard let shown = await engine.currentShownFrame(), let pts = rawPTS(for: shown) else {
+            throw FrameExtractionError.outOfRange
+        }
+        guard self.engine === engine, revision == seekRevision else { throw CancellationError() }
+        var request = options
+        request.colorOverride = options.colorOverride ?? colorOverride
+        let time = RationalTime(rawPTS: pts, startPTS: streamStartPTS, timebase: streamTimebase)
+        let sample = try await PsychoFrameTools.sampleFrameColor(
+            source: source, at: .pts(time), normalizedPoint: normalizedPoint, options: request)
+        guard self.engine === engine, revision == seekRevision else { throw CancellationError() }
+        return sample
+    }
+}

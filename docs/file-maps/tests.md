@@ -11,6 +11,9 @@
 - `AlignmentSolverTests.swift` - Swift AVC/PCM movies, luma windows, FFT shift and drift, held cels, edits, fallback and manual spans
 - `TimecodeTests.swift`, `PacketIndexExtensionTests.swift` - Exact timecode labels, offsets and demux timestamp fallbacks
 - `ColorAndDolbyVisionTests.swift`, `SoftwareFrameAndIdentityTests.swift` - Synthetic HDR side data, still inputs, provenance, planes, capability gates and shared eviction
+- `StillDecodingTests.swift` - ImageIO PNG, ICC, HEIF, orientation, alpha and malformed image checks
+- `HDRStillExportTests.swift` - Independent PNG chunk, CRC, depth, HDR metadata and quantization checks
+- `HDRColorSamplerTests.swift` - PQ, HLG, BT.2390, region and geometry references, synthetic MP4 and controller sampling
 - `PCMExtractionTests.swift` - PCM fixtures, sample alignment, resampling, stream parity and cancellation
 - `AudioQCTests.swift` - Analytical loudness, gating, true peak, layout and channel diagnostics
 

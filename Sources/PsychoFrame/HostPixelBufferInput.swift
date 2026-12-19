@@ -86,7 +86,7 @@ public enum PixelBufferError: String, Sendable, Hashable, Codable {
 
 extension PixelBufferError: Error {}
 
-/// Validated still pixels supplied by a host. The library performs no still-file decoding or quantization.
+/// Validated packed pixels supplied by a host or decoded from a still image.
 public struct HostPixelBufferInput: Sendable {
     /// Stored dimensions before EXIF orientation.
     public let size: VideoSize
@@ -104,11 +104,16 @@ public struct HostPixelBufferInput: Sendable {
     public let color: ColorMetadata
     /// Interpretation of linear samples, when applicable.
     public let linearLuminanceScale: LinearLuminanceScale?
+    /// Full precision PNG mastering metadata, when available.
+    public let masteringDisplayVolume: MasteringDisplayVolume?
+    /// Full precision PNG light levels, when available.
+    public let contentLightLevelInfo: ContentLightLevelInfo?
 
     /// Validates and retains the original pixel representation. Omit data and stride for a texture.
     public init(size: VideoSize, storage: HostPixelStorage, data: Data = Data(), bytesPerRow: Int = 0,
                 orientation: ImageOrientation = .up, alphaMode: AlphaMode = .none, color: ColorMetadata,
-                linearLuminanceScale: LinearLuminanceScale? = nil) throws {
+                linearLuminanceScale: LinearLuminanceScale? = nil,
+                masteringDisplayVolume: MasteringDisplayVolume? = nil, contentLightLevelInfo: ContentLightLevelInfo? = nil) throws {
         try Self.validate(size: size, storage: storage, bytesPerRow: bytesPerRow, byteCount: data.count)
         if (storage == .rgb8 || storage == .rgb16) && alphaMode != .none { throw PixelBufferError.invalidFormat }
         switch linearLuminanceScale {
@@ -124,6 +129,8 @@ public struct HostPixelBufferInput: Sendable {
         self.alphaMode = alphaMode
         self.color = color
         self.linearLuminanceScale = linearLuminanceScale
+        self.masteringDisplayVolume = masteringDisplayVolume
+        self.contentLightLevelInfo = contentLightLevelInfo
     }
 
     /// Checks dimensions, row width and the last active byte without requiring trailing row padding.

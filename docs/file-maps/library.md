@@ -18,6 +18,10 @@
 - `VideoMetadata.swift`, `ColorOverride.swift` - Six-field `ColorMetadata`, `ColorMetadataProvenance`, chroma siting, field order and geometry
 - `DolbyVisionMetadata.swift` - Owned RPU, NLQ, Level 1 and 5, `DolbyVisionProcessingStage`, `HDR10PlusMetadata` and FFmpeg copies
 - `SoftwareVideoFrame.swift`, `HostPixelBufferInput.swift` - Owned planes, all-plane SHA-256, still storage validation and linear luminance
+- `HDRColorMath.swift` - Shared PQ, HLG, BT.2390, RGB primary conversions, packed and planar sample access
+- `StillImageDecoder.swift` - Bounded ImageIO and PNG decode, profile, gain map, EXIF and owned frame conversion
+- `HDRStillExporter.swift` - Opt-in PNG Third Edition encoder, shared cICP, mDCV and cLLI coding
+- `HDRColorSampler.swift`, `PsychoFrameController.swift` - Display coordinates, region averages, off-clock and current frame color sampling
 - `SourceTransform.swift`, `VideoFilterPipeline.swift` - Rational retiming, bwdif, split high-depth fieldmatch, decimation, zscale and source field tracing
 - `FrameExtractor.swift`, `FrameCapture.swift` - Pull-based off-clock batches, GOP seeking, shared index, libdav1d film grain and cancellation
 - `MetalFrameTap.swift`, `TappedVideoFrame.swift`, `PlaybackTelemetry.swift` - `TappedFrameDescriptor`, `TappedMetalFrame`, video queue, native texture ownership and `DecoderPolicy.hardwarePlayRawPause` refinement
