@@ -13,6 +13,7 @@
 - `PacketIndexCacheTests.swift` - Shared AVC movie, exact disk round trips, invalidation, recovery and byte-limited eviction
 - `MediaIntegrityTests.swift` - Packet anomaly and duration references, real demux and decode passes, progress and cancellation
 - `HDRTimelineTests.swift` - Color, active area, luminance and scene references, inclusive sampling and cancellation
+- `BlackDuplicateTests.swift` - Luma ranges and precision, active areas, padding and chroma sensitivity, near-match drift, synthetic MP4 and cancellation
 - `ColorAndDolbyVisionTests.swift`, `SoftwareFrameAndIdentityTests.swift` - Synthetic HDR side data, still inputs, provenance, planes, capability gates and shared eviction
 - `StillDecodingTests.swift` - ImageIO PNG, ICC, HEIF, orientation, alpha and malformed image checks
 - `HDRStillExportTests.swift` - Independent PNG chunk, CRC, depth, HDR metadata and quantization checks

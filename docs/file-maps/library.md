@@ -33,6 +33,7 @@
 - `AlignmentSolver.swift`, `TimelineAlignment.swift` - `solveAlignment`, `resolveAlignmentSpan`, FFT speed search, visual sequence matching, options, anchors and diagnostics
 - `FrameMetrics.swift` - `FrameMetricResult`, vDSP domain conversions, sample-weighted PSNR and global SSIM
 - `VisualScanner.swift` - Single-pass scene cuts, gradient and Sobel signatures and active area estimates
+- `BlackDuplicateScanner.swift` - `streamBlackAndDuplicateScan`, `scanBlackAndDuplicateFrames`, range-aware black spans and exact or reference-relative near-duplicate runs
 - `Timecode.swift` - `RationalFrameRate`, `Timecode`, SMPTE drop-frame and container offsets
 - `HDROutput.swift` - `hdrOutputEnabled` layer hook with `HDROutputMode`, `HDROutputLayerPolicy` (EDR on, SDR tone map off)
 - `PlaybackRange.swift`, `PlaybackComparison.swift`, `TimelineAudio.swift` - `playRange`, A/B source swap, external audio, peaks, step bursts
