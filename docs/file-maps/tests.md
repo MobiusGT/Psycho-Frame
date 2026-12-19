@@ -16,6 +16,8 @@
 - `HDRColorSamplerTests.swift` - PQ, HLG, BT.2390, region and geometry references, synthetic MP4 and controller sampling
 - `PCMExtractionTests.swift` - PCM fixtures, sample alignment, resampling, stream parity and cancellation
 - `AudioQCTests.swift` - Analytical loudness, gating, true peak, layout and channel diagnostics
+- `ASSBatchInspectionTests.swift` - ASS fixtures, private font evidence, collision, occlusion, clipping, cancellation and synthetic MP4 compositing
+- `SubtitleVisualDiffTests.swift` - Exact rectangle and color references, translation, event transitions and diff cancellation
 
 ## Placebo and upstream tests (Tests/)
 - `PsychoFramePlaceboTests/PlaceboSpikeTests.swift` - Synthetic GPU checks including a child-process digest

@@ -38,6 +38,8 @@
 - `PCMExtraction.swift` - `PCMExtractionRequest`, `extractPCM`, `streamPCM`, `extractAudioProbe`, placement and timing provenance
 - `AudioQC.swift` - `AudioQCAccumulator`, `inspectAudio`, EBU R128, true peak and channel inspection
 - `LiveASSEngine.swift`, `SubtitleTypes.swift`, `EmbeddedSubtitleStream.swift` - Per-player libass, `LiveASSSlot`, `RenderedSubtitleRect`
+- `ASSBatchInspector.swift` - Pull-based libass inspection, isolated and composed ink, occlusion, font diagnostics and optional video compositing
+- `SubtitleVisualDiff.swift` - Shared-renderer ASS revision comparison, connected regions, layout classification and summary
 - `DVDTypes.swift`, `DVDSelection.swift`, `DVDSourceProvider.swift` - `DVDCatalog`, `DVDFolderResolver.resolve`, `ResolvedMediaSelection`
 - `DVDTitleExporter.swift`, `LosslessClip.swift`, `MediaProber.swift` - `exportDVDTitleLossless`, `exportLosslessClip`, `PsychoFrameTools.probe`
 - `BDMVTypes.swift`, `BDMVSourceProvider.swift`, `BDMVSelection.swift` - `BDMVCatalog`, MPLS/CLPI parsers, `FolderBDMVSourceProvider`, `selectingPlaylist`, `catalogBDMV`
