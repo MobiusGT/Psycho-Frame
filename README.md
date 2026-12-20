@@ -130,7 +130,7 @@ The self-test needs the GPL build, Metal, `ffmpeg` with `libx264`, and `mkvprope
 | Guide | Purpose |
 | --- | --- |
 | [Integration Guide](docs/INTEGRATION.md) | Host-app setup, 25-case capability matrix, Metal YCbCr binding, subtitle QC, HDR output, and off-clock tools |
-| API Reference (DocC) | `Sources/PsychoFrame/PsychoFrame.docc`: open the package in Xcode and choose Product > Build Documentation |
+| [API Reference](https://github.com/MobiusGT/Psycho-Frame/tree/main/Sources/PsychoFrame/PsychoFrame.docc) | `Sources/PsychoFrame/PsychoFrame.docc`: open the package in Xcode and choose Product > Build Documentation |
 | [Architecture](docs/ARCHITECTURE.md) | Additive fork design, module boundaries, and upstream seam strategy |
 | [Releasing](docs/RELEASING.md) | Building and publishing pinned `XCFramework` releases and SwiftPM tags |
 | [Upstream Sync](docs/UPSTREAM_SYNC.md) | Tracking and triaging patches from `sdusteric/reel` |
