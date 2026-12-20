@@ -6,7 +6,7 @@ Use Swift 6.4+ in Swift 6 mode on macOS 27+ (Apple Silicon). Add these entries t
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.1")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.2")
 
 // Host target dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")

@@ -74,7 +74,12 @@ public struct SoftwarePlaneDescriptor: Sendable, Hashable {
     }
 }
 
-/// Immutable, independently owned software picture in Y, Cb, Cr or RGB component order.
+/// Immutable, independently owned software picture in canonical component order.
+///
+/// YCbCr frames store planes in `(Y, Cb, Cr)` or bi-planar `(Y, CbCr)` order.
+/// Planar RGB frames (`chromaSubsampling == .rgb`, 3 or 4 planes) always store planes in canonical
+/// `(R, G, B)` or `(R, G, B, A)` order (FFmpeg `gbrp*` and `gbrap*` planes are remapped on ingestion).
+/// Packed RGB frames (`chromaSubsampling == .rgb`, 1 plane) store components in canonical `R, G, B[, A]` order.
 public struct SoftwareVideoFrame: Sendable {
     /// Descriptors in checksum order.
     public let planes: [SoftwarePlaneDescriptor]
@@ -88,8 +93,8 @@ public struct SoftwareVideoFrame: Sendable {
     public var fieldOrder: VideoFieldOrder { colorProvenance.effective.fieldOrder }
     /// Uncropped dimensions.
     public let codedSize: VideoSize
-    /// Container-visible region before processing.
-    public var containerCropRect: VideoCropRect? { colorProvenance.container?.containerCropRect ?? colorProvenance.effective.containerCropRect }
+    /// Visible region in this frame's coded pixels (scaled when resized; original container geometry stays in `colorProvenance.container`).
+    public var containerCropRect: VideoCropRect? { colorProvenance.effective.containerCropRect }
     /// Decoder and timeline identity.
     public let identity: FrameIdentity
     /// Color tags and resolution history.
@@ -102,7 +107,8 @@ public struct SoftwareVideoFrame: Sendable {
     private let storage: [SIMD2<UInt64>]
 
     /// Copies the supplied storage into aligned Swift memory after validating every plane.
-    /// RGB accepts three planes or one packed RGB/RGBA plane. YCbCr requires both chroma components.
+    /// RGB accepts three planar `(R, G, B)` planes, four planar `(R, G, B, A)` planes, or one packed RGB/RGBA plane.
+    /// YCbCr requires both chroma components.
     public init(data: Data, planes: [SoftwarePlaneDescriptor], chromaSubsampling: ChromaSubsampling,
                 codedSize: VideoSize, identity: FrameIdentity, colorProvenance: ColorMetadataProvenance,
                 hdr10Plus: HDR10PlusMetadata? = nil, dolbyVision: DolbyVisionMetadata? = nil) throws {
@@ -112,7 +118,10 @@ public struct SoftwareVideoFrame: Sendable {
         let layout: [Int]
         switch chromaSubsampling {
         case .gray: layout = [1]
-        case .rgb: layout = planes.count == 1 ? [planes.first?.components == 4 ? 4 : 3] : [1, 1, 1]
+        case .rgb:
+            layout = planes.count == 1
+                ? [planes.first?.components == 4 ? 4 : 3]
+                : (planes.count == 4 ? [1, 1, 1, 1] : [1, 1, 1])
         default: layout = planes.count == 2 ? [1, 2] : [1, 1, 1]
         }
         guard planes.map(\.components) == layout else { throw PixelBufferError.invalidFormat }

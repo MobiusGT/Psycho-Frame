@@ -31,15 +31,15 @@ create the dependency release and tag.
    `XCFramework` before tagging the Swift package. The workflow leaves
    `Package.swift` and library version tags unchanged.
 
-## 2. Pin manifest on a temporary release branch and tag `v0.4.1`
+## 2. Pin manifest on a temporary release branch and tag `v0.4.2`
 
 A source-only update can reuse an already-published compatible dependency pin
-(for example, `v0.4.1` reuses `deps-0.4.0`, and `v0.2.0` reused `deps-0.1.0`).
+(for example, `v0.4.2` reuses `deps-0.4.0`, and `v0.2.0` reused `deps-0.1.0`).
 The `v0.4.x` line requires the `deps-0.4.0` native baseline (`libzimg` v3.0.6,
 `libavfilter`, and standalone `sup` demuxing).
 
 Start from a clean temporary branch created from the reviewed `main` commit
-(such as `release-v0.4.1`). Download the published GPL ZIP and checksum, verify
+(such as `release-v0.4.2`). Download the published GPL ZIP and checksum, verify
 both, and generate the pinned manifest with `scripts/prepare-release-manifest.sh`:
 
 ~~~sh
@@ -57,17 +57,17 @@ swift package --package-path "$out" dump-package
 
 1. Verify the URL, flavor, checksum, 3 library products, zero external
    dependencies, and zero `unsafeFlags` in the dump.
-2. Copy `"$out/Package.swift"` over `Package.swift` on `release-v0.4.1`, confirm
+2. Copy `"$out/Package.swift"` over `Package.swift` on `release-v0.4.2`, confirm
    `git diff main -- Package.swift` changes only the `let release` tuple, and
-   commit only `Package.swift` on `release-v0.4.1`.
+   commit only `Package.swift` on `release-v0.4.2`.
 3. Validate from a fresh temporary core-only SwiftPM consumer package pointing
-   at the pinned manifest (or pushed `release-v0.4.1` branch) so SwiftPM
+   at the pinned manifest (or pushed `release-v0.4.2` branch) so SwiftPM
    downloads and verifies the remote `deps-0.4.0` archive and builds cleanly
    without a local `vendor/` checkout.
-4. Push `release-v0.4.1` and publish the `v0.4.1` release in the GitHub web UI
-   targeting `release-v0.4.1` (which creates the `v0.4.1` tag on the pinned
+4. Push `release-v0.4.2` and publish the `v0.4.2` release in the GitHub web UI
+   targeting `release-v0.4.2` (which creates the `v0.4.2` tag on the pinned
    commit).
-5. Delete the temporary `release-v0.4.1` branch locally and on `origin`, return
+5. Delete the temporary `release-v0.4.2` branch locally and on `origin`, return
    to `main`, and confirm `Package.swift` still keeps `release = nil` for local
    development.
 
@@ -77,7 +77,7 @@ Each host adds the package and links the `PsychoFrame` library in its own
 manifest:
 
 ~~~swift
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.1")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.2")
 // In the consuming target's dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")
 ~~~

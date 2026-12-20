@@ -627,8 +627,7 @@ public actor VideoScopeEngine {
 
     private func measure(_ textures: ScopeTextures, _ tags: ColorMetadataProvenance, _ rect: VideoCropRect?,
                          _ request: VideoScopeRequest) throws -> VideoScopes {
-        let evidence = ColorMetadataProvenance(container: tags.container, bitstream: tags.bitstream, perFrame: tags.perFrame,
-                                               override: request.colorOverride ?? tags.override)
+        let evidence = tags.applying(request.colorOverride)
         let color = evidence.effective
         let width = textures.first.width
         let height = textures.first.height

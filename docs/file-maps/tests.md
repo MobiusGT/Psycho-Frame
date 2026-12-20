@@ -7,6 +7,7 @@
 - `SyntheticDVDFixture.swift`, `SyntheticBDMVFixture.swift` - Fixtures shared with the harness. This directory contains Swift Testing suites per feature
 - `DepsFilterCapabilitiesTests.swift` - Flavor-specific filter lookup, PGS/DVD and SUP, zscale RGB and 10-bit fieldmatch graphs
 - `SourceTransformTests.swift`, `FrameExtractorTests.swift` - Synthetic H.264 I_PCM clips, rational timing, 10-bit IVTC, batch work, zscale and visual references
+- `FilterPipelineColorAccuracyTests.swift` - Planar RGB/RGBA channel-order canonicalization (`gbrp*`, `gbrap*`), resized cropped/uncropped `zscale` geometry across sampler/exporter/scopes/metrics, and single-expansion limited-range YCbCr-to-RGB color accuracy
 - `DualMetalTapTests.swift`, `HybridDecodeTests.swift` - Metal plane layout, capability gate, raw refinement and supersession
 - `ComparisonSyncTests.swift`, `FrameMetricsTests.swift` - Offset mapping, stale pair rejection, indexed dual transport and analytical metrics
 - `AlignmentSolverTests.swift` - Swift AVC/PCM movies, luma windows, FFT shift and drift, held cels, edits, fallback and manual spans

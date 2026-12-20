@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.4.1-blue" alt="Release v0.4.1">
+  <img src="https://img.shields.io/badge/release-v0.4.2-blue" alt="Release v0.4.2">
   <img src="https://img.shields.io/badge/macOS-27%2B%20(arm64)-black" alt="macOS 27+ Apple Silicon">
   <img src="https://img.shields.io/badge/Swift-6.4%2B%20(Swift%206%20mode)-orange" alt="Swift 6.4+">
   <img src="https://img.shields.io/badge/license-GPL--3.0--or--later%20%2F%20MIT-green" alt="License">
@@ -49,13 +49,13 @@ Add Psycho Frame to your host app's `Package.swift`. Release tags pin a prebuilt
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.1")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.2")
 
 // Target dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")
 ```
 
-`v0.4.1` pins the prebuilt `deps-0.4.0` `PsychoFrameDeps` GPL `XCFramework` by default (FFmpeg 9.1, `libzimg` v3.0.6, `libavfilter`, `libass`, `dav1d`, `libdvdread`, `libdvdnav`). An optional `deps-0.4.0` LGPL `XCFramework` is published alongside it without DVD-Video or `pullup`.
+`v0.4.2` pins the prebuilt `deps-0.4.0` `PsychoFrameDeps` GPL `XCFramework` by default (FFmpeg 9.1, `libzimg` v3.0.6, `libavfilter`, `libass`, `dav1d`, `libdvdread`, `libdvdnav`). An optional `deps-0.4.0` LGPL `XCFramework` is published alongside it without DVD-Video or `pullup`.
 
 ### Minimal SwiftUI Embed
 
@@ -146,4 +146,4 @@ Psycho Frame builds on Eric Lee's [Reel](https://github.com/sdusteric/reel). Bun
 
 ## License
 
-The Psycho Frame Swift source code is licensed under the [MIT license](LICENSE). The default static dependency bundle that release tags pin (`deps-0.4.0` for `v0.4.1`) is **GPL-3.0-or-later** (enabling `libdvdread`, `libdvdnav`, and `pullup`). An optional **LGPL-2.1-or-later** build omits DVD-Video support and `pullup` while keeping Blu-ray `BDMV`, `zscale`, `fieldmatch`, `decimate`, and standalone `sup` demuxing. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full third-party license terms and notices.
+The Psycho Frame Swift source code is licensed under the [MIT license](LICENSE). The default static dependency bundle that release tags pin (`deps-0.4.0` for `v0.4.2`) is **GPL-3.0-or-later** (enabling `libdvdread`, `libdvdnav`, and `pullup`). An optional **LGPL-2.1-or-later** build omits DVD-Video support and `pullup` while keeping Blu-ray `BDMV`, `zscale`, `fieldmatch`, `decimate`, and standalone `sup` demuxing. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full third-party license terms and notices.

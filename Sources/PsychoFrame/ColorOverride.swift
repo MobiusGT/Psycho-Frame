@@ -278,4 +278,19 @@ public struct ColorMetadataProvenance: Sendable, Hashable, Codable {
             containerCropRect: layers.compactMap(\.containerCropRect).first
         ).applying(override)
     }
+
+    init(container: ColorMetadata?, bitstream: ColorMetadata?, perFrame: ColorMetadata?,
+         override: ColorOverride?, effective: ColorMetadata) {
+        self.container = container
+        self.bitstream = bitstream
+        self.perFrame = perFrame
+        self.override = override
+        self.effective = effective
+    }
+
+    func applying(_ override: ColorOverride?) -> Self {
+        guard let override, !override.isEmpty else { return self }
+        return Self(container: container, bitstream: bitstream, perFrame: perFrame,
+                    override: override, effective: effective.applying(override))
+    }
 }

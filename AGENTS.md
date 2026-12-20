@@ -4,7 +4,7 @@ Guardrail (Coding Prompts Only): Every coding or implementation prompt (any prom
 # AGENTS.md (Psycho Frame Execution Contract)
 
 This file is the repo-level execution contract for agents working in `MobiusGT/Psycho-Frame`.
-Current library version is `PsychoFrame.version` = `0.4.1` (v0.4.1 release cycle).
+Current library version is `PsychoFrame.version` = `0.4.2` (v0.4.2 release cycle).
 
 - Read [`docs/FILE-MAP.md`](docs/FILE-MAP.md) first when locating unfamiliar files, symbols, or boundaries. Skip this step only when the task already gives the exact target file path or a stack trace.
 - Prefer `swift-lsp` for symbol search, go-to-definition, references, hover types and diagnostics. Limit text searches to non-Swift files or a cold index.

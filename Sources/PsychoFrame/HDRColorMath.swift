@@ -262,8 +262,7 @@ struct ColorSource {
         self.frame = frame
         self.extraction = extraction
         let original = frame?.colorProvenance ?? ColorMetadataProvenance(container: input?.color)
-        evidence = ColorMetadataProvenance(container: original.container, bitstream: original.bitstream,
-                                           perFrame: original.perFrame, override: options.colorOverride ?? original.override)
+        evidence = original.applying(options.colorOverride)
         let color = evidence.effective
         pipeline = try ColorPipeline(color, scale: input?.linearLuminanceScale ?? scale,
                                      hlg: options.hlgAssumptions, target: options.targetPeakNits)
@@ -277,7 +276,8 @@ struct ColorSource {
         let bits = frame?.planes.first?.validBitDepth ?? (input?.storage == .rgb16 || input?.storage == .rgba16 ? 16 : 8)
         conversion = YCbCrConversion(matrix: color.resolvedYCbCrMatrixKind(width: size.width, height: size.height),
                                      full: color.range == .full, bits: bits)
-        hasAlpha = input.map { $0.alphaMode != .none } ?? (frame?.planes.first?.components == 4)
+        hasAlpha = input.map { $0.alphaMode != .none }
+            ?? (frame?.planes.first?.components == 4 || (frame?.chromaSubsampling == .rgb && frame?.planes.count == 4))
         if let input, input.storage.bytesPerPixel == nil { throw PixelBufferError.invalidFormat }
         if let frame, frame.planes.contains(where: { $0.validBitDepth != bits }) { throw PixelBufferError.invalidFormat }
     }
