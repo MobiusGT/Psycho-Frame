@@ -5,8 +5,10 @@ pins the source archives below. The effective license of the default **gpl**
 bundle is **GPL-3.0-or-later**. FFmpeg enables `--enable-gpl --enable-version3`,
 links libdvdread and libdvdnav, and includes the DVD-Video demuxer and pullup filter. The optional
 **lgpl** bundle is **LGPL-2.1-or-later** and omits those libraries, the
-demuxer and pullup. Both builds include zscale, MPEG-2 video, DVD and PGS
-subtitle decoding, and standalone SUP demuxing.
+demuxer and `pullup`. Both builds include the audited LGPL `libavfilter` allowlist
+(`zscale`, `bwdif`, `setpts`, `detelecine`, `fieldmatch`, `decimate`, `split`,
+`fps`, `dejudder`, `format`, `scale`, `crop`, `aresample`), MPEG-2 video,
+`pgssub` and `dvdsub` bitmap subtitle decoding, and standalone `sup` demuxing.
 
 | Static dependency (source archive) | Pinned version | License | Bundled notice in `Licenses/` |
 | --- | --- | --- | --- |

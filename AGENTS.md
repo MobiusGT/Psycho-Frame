@@ -4,7 +4,7 @@ Guardrail (Coding Prompts Only): Every coding or implementation prompt (any prom
 # AGENTS.md (Psycho Frame Execution Contract)
 
 This file is the repo-level execution contract for agents working in `MobiusGT/Psycho-Frame`.
-Current library version is `PsychoFrame.version` = `0.4.0-dev` (v0.3.0 cycle).
+Current library version is `PsychoFrame.version` = `0.4.0` (v0.4.0 release cycle).
 
 - Read [`docs/FILE-MAP.md`](docs/FILE-MAP.md) first when locating unfamiliar files, symbols, or boundaries. Skip this step only when the task already gives the exact target file path or a stack trace.
 - Prefer `swift-lsp` for symbol search, go-to-definition, references, hover types and diagnostics. Limit text searches to non-Swift files or a cold index.
@@ -48,7 +48,7 @@ Runtime session policies (`ViewportDisplayPolicy`, `ViewportTransform` + `PlayRe
 
 - **Static Vendor Packaging:** Static `arm64` vendor dependencies live in `PsychoFrameDeps.xcframework` (no local `vendor/prefix` paths or `.unsafeFlags` in `Package.swift`).
 - **Never import Homebrew FFmpeg headers:** Swift's Clang importer must only see the repo's vendored headers. Homebrew FFmpeg headers have a different struct layout and cause runtime `SIGBUS`.
-- **Native baseline for the 0.3.0 cycle:** `deps-0.3.0` adds static libzimg 3.0.6, the FFmpeg 9.1 libavfilter allowlist and standalone `sup` demuxing in both flavors. Keep `pullup` GPL-only. For 10-bit IVTC, split before converting the analysis branch to 8-bit and pass the clean branch to `fieldmatch=ppsrc=1`.
+- **Native baseline for v0.4.0:** `deps-0.4.0` packages static libzimg 3.0.6, the FFmpeg 9.1 libavfilter allowlist and standalone `sup` demuxing in both flavors. Keep `pullup` GPL-only. For 10-bit IVTC, split before converting the analysis branch to 8-bit and pass the clean branch to `fieldmatch=ppsrc=1`.
 - **GPL/LGPL Build-Flavor Seam:** v1 builds GPL-3.0 FFmpeg (`--enable-gpl --enable-version3` with `libdvdread` and `libdvdnav` for `VIDEO_TS`) behind an explicit build-flavor seam (`gpl` vs. `lgpl`) so a future dual LGPL/GPL (`Option C`) release can omit GPL-only components cleanly.
 - **Flavor detection:** `PsychoFrame.buildFlavor` must read `psychoframe_deps_is_gpl()` from the linked archive. Keep filesystem probes and flavor compiler flags out of `Package.swift`.
 - **Modern FFmpeg C APIs Only:** Target FFmpeg 8/9 non-deprecated C APIs. Do not introduce deprecated codec, channel-layout, or side-data APIs.

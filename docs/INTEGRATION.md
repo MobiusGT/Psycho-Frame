@@ -6,7 +6,7 @@ Use Swift 6.4+ in Swift 6 mode on macOS 27+ (Apple Silicon). Add these entries t
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.2.0")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.0")
 
 // Host target dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")
@@ -95,15 +95,15 @@ Use fast previews during a drag and commit an exact seek on release. Keyframe ju
 
 ## Opt-in capabilities
 
-`PsychoFrameConfiguration.enabledCapabilities` starts empty. Each `PsychoFrameCapability` below adds no work when omitted unless another setting enables the same path. Stateless tools run only when called.
+`PsychoFrameConfiguration.enabledCapabilities` starts empty (all 25 cases off). `PsychoFrameConfiguration.default` also keeps `integratesWithSystemMediaControls = false`, `allowsPictureInPicture = false`, `deinterlaceMode = .off`, `embeddedSubtitlePolicy = .off`, `resourceBudget = nil`, and `av1FilmGrainPolicy = .default`. Each `PsychoFrameCapability` below adds no work when omitted unless another setting enables the same path. Stateless tools run only when called, and gated calls reject immediately with typed errors before opening files or allocating buffers or Metal pipelines. Use `CapabilityReport` to inspect compiled, machine, source, and configuration states without probing hardware, and supply an optional `ResourceBudgetConfiguration` or shared `ResourceBudgetCoordinator` to bound concurrent inspection memory.
 
 | Case | Enables | When omitted |
 | --- | --- | --- |
-| `.packetIndex` | Demux-only packet and keyframe lookup | No controller index scan |
+| `.packetIndex` (`.exactPacketIndex`) | Demux-only packet and keyframe lookup | No controller index scan |
 | `.gopRingBuffer` | Bounded decoded neighborhood and cached steps | No cache or pressure monitor unless tapping |
-| `.zeroCopyYCbCrFrameTap` | Native snapshots via the same ring | No separate tap work. Ring alone also provides snapshots |
+| `.zeroCopyYCbCrFrameTap` (`.frameTap`) | Native snapshots via the same ring | No separate tap work. Ring alone also provides snapshots |
 | `.rawInterlacedSoftwareDecode` | Field-preserving software decode | Automatic decoder unless `.forceSoftwareRaw` |
-| `.inMemoryLibassHotReload` | Two live ASS slots and custom fonts | No live scripts or custom font registration |
+| `.inMemoryLibassHotReload` (`.liveASSOverride`) | Two live ASS slots and custom fonts | No live scripts or custom font registration |
 | `.subtitleBoundingRects` | Rendered region bounds | No bounds collection |
 | `.boundedRangePlayback` | A-B playback, looping and pre-roll | No range observer |
 | `.frameStepAudioBurst` | Short audio preview on step | No burst decoding |
@@ -111,13 +111,19 @@ Use fast previews during a drag and commit an exact seek on release. Keyframe ju
 | `.clockSync` | Leader-driven follower sync | No drift checks |
 | `.offClockFrameCapture` | Controller stills with optional subtitles | No capture reader |
 | `.externalAudioSync` | Offset external soundtrack | No external reader |
-| `.videoTSCatalog` | GPL DVD title playback on the controller | No controller DVD session |
+| `.videoTSCatalog` (`.videoTSDVD`) | GPL DVD title playback on the controller | No controller DVD session |
 | `.bdmvCatalog` (`.bdmv`) | Decrypted Blu-ray playlist playback, both flavors | No controller Blu-ray session |
 | `.pipelineTelemetry` | Live pipeline diagnostics | No pipeline statistics |
 | `.frameTelemetry` | Detailed per-frame reporting and handler | No handler. Raw taps still carry frame details |
-| `.exactPTSAudioPeaks` | Active-track waveform with timing | No background peak extraction |
+| `.exactPTSAudioPeaks` (`.audioPeakTap`) | Active-track waveform with timing | No background peak extraction |
 | `.backgroundKeyframeThumbnailStrip` | Controller thumbnail stream | No thumbnail job |
 | `.headlessLumaFrameChecksum` | Declares checksum intent only | No automatic hashing either way. Call `frame.lumaChecksum()` explicitly |
+| `.dualSourceMetalTap` | Concurrent Metal frame access and `.hardwarePlayRawPause` refinement | No Metal tap queue or raw pause refinement |
+| `.autoAlignment` | Hybrid audio/visual piecewise timeline alignment solver | Rejects before reading files or creating FFT plans |
+| `.hdrStillExport` | Pure-Swift PNG Third Edition HDR/SDR still encoding and export | Rejects before rasterizing or touching disk |
+| `.videoScopes` | Opt-in Metal and software video scopes (`VideoScopeEngine`) | Rejects before compiling Metal shaders or allocating GPU scratch buffers |
+| `.assBatchInspection` | Off-clock 3-tier batch ASS inspection and visual subtitle diff | Rejects before reading scripts or creating `libass` instances |
+| `.bitmapSubtitleExtraction` | Pull-based PGS and DVD SPU bitmap subtitle extraction | Rejects before demuxing or decoding bitmap subtitles |
 
 ## HDR output
 
@@ -313,7 +319,9 @@ if config.isEnabled(.bdmvCatalog) {
 }
 ```
 
-The export writes Matroska with the main video, every audio stream and PGS subtitles, STN languages and playlist chapters, all on one monotonic timeline. 24-bit and 16-bit `pcm_bluray` is rewrapped as big-endian PCM without the pad channel. PGS display sets are merged in Swift. Cancelling the task aborts reads and removes the staged file. Known limit: a TrueHD stream and its AC-3 core share one PID, so only the first stream on that PID is kept.
+The export writes Matroska with the main video, every audio stream and PGS subtitles, STN languages and playlist chapters, all on one monotonic timeline. 24-bit and 16-bit `pcm_bluray` is rewrapped as big-endian PCM without the pad channel. PGS display sets are merged in Swift. Use `PsychoFrameTools.inspectBDMVPlaylistRemux(from:playlistID:angle:chapterRange:)` to inspect retained and omitted streams, shared-PID audio and Dolby Vision enhancement-layer notes, and exact repacked byte estimates before exporting, and `exportBDMVPlaylistLosslessWithReport` for per-stream packet counts and timestamp corrections.
+
+**SMB and network share I/O note:** `inspectBDMVPlaylistRemux` demuxes and reads the selected packet range across the playlist's `.m2ts` clips to compute exact repacked payload sizes and keyframe lead-in. On large playlists mounted over SMB or other network shares, pre-flight inspection carries the same sequential read I/O cost as scanning that range. Always run it in a cancellable task so cancellation immediately aborts blocking reads and removes any staged export file. Known limit: a TrueHD stream and its AC-3 core share one PID, so only the first stream on that PID is kept.
 
 Interactive DVD opens use IFO chapter times. Leave `.packetIndex` disabled for fast startup on large discs. Explicit packet indexing and multi-chapter export read the full selected range.
 
@@ -333,24 +341,71 @@ func closeComparison() async throws {
 }
 ```
 
-## Off-clock utilities
+## Off-clock utilities (`PsychoFrameTools`)
 
-Call these static `PsychoFrameTools` methods independently of a controller. Use `try await` except for the thumbnail stream.
+Call these static `PsychoFrameTools` methods independently of a controller. Use `try await` except where a method returns a synchronous value or `AsyncThrowingStream`.
+
+### Probing, packet indexing, and caching
 
 | Method | Result |
 | --- | --- |
-| `probe(_:)` | Track IDs, timing, color and crop metadata |
+| `probe(_:)` | Track IDs, timing, 6-field color, HDR10+/Dolby Vision, crop metadata, and standalone `.sup` streams |
 | `indexVideoPackets(_:)` | Packet and keyframe index without decoding |
-| `captureFrame(from:at:displayPolicy:colorOverride:)` | Video-only still at a `RationalTime` |
-| `extractWaveformPeaks(from:trackIndex:bucketCount:)` | Min, max and RMS buckets with track timing |
-| `generateThumbnailStrip(from:count:maxDimension:)` | Pull keyframes with `for try await` |
-| `exportLosslessClip(from:range:to:progress:)` | Packet copy with possible keyframe lead-in |
-| `catalogDVD(at:dvdCSSLibraryPath:)` | DVD titles, angles, chapters and tracks |
-| `exportDVDTitleLossless(from:titleIndex:angle:chapterRange:to:dvdCSSLibraryPath:progress:)` | Stream copy of one title or chapter range |
-| `catalogBDMV(at:)` | Blu-ray playlists, PlayItems, angles, chapters and STN tracks |
-| `exportBDMVPlaylistLossless(from:playlistID:angle:chapterRange:to:progress:)` | MKV stream copy of one playlist or chapter range |
+| `indexVideoPacketsCached(for:cache:options:)` | Persistent zlib-compressed, SHA-256-verified `PacketIndexCache` lookup or build |
+| `lumaChecksum(of:)` | Deterministic luma checksum for `CVPixelBuffer` or `CVReadOnlyPixelBuffer` |
 
-Cancel the owning task and handle `CancellationError`. Reader jobs interrupt blocking reads. Breaking thumbnail iteration stops further requests. DVD cataloging checks cancellation on entry and can finish an in-progress scan.
+### Captures, transforms, thumbnails, and contact sheets
+
+| Method / Type | Result |
+| --- | --- |
+| `captureFrame(from:at:displayPolicy:colorOverride:)` | Video-only still at a `RationalTime` |
+| `FrameExtractor` + `SourceTransform` | Batched off-clock `SoftwareVideoFrame` extraction with 10-bit-safe `bwdif`, split IVTC, and `libzimg` scaling |
+| `generateThumbnailStrip(from:count:maxDimension:)` | Pull keyframes with `for try await` |
+| `extractLumaThumbnails(source:around:frameCount:size:)` | Indexed Y-plane luma probe windows |
+| `generateContactSheet(_:)` / `exportContactSheet(_:to:)` | Frame-accurate SDR contact sheets with SMPTE `Timecode` labels and tile metadata |
+
+### Video scopes, HDR color sampling, and still images
+
+| Method | Result |
+| --- | --- |
+| `computeVideoScopes(for:request:configuration:)` | Opt-in Metal and software video scopes (pixel probe, false-color heatmap, waveform, RGB parade, vectorscope, histogram) |
+| `sampleFrameColor(in:at:options:)` / `sampleFrameColor(source:at:normalizedPoint:options:)` | Native YCbCr, range-expanded RGB, display-referred luminance in nits, and BT.2390 SDR reference sRGB |
+| `decodeStillImage(from:options:)` | Bounded PNG, JPEG, HEIF, and AVIF decode preserving `cICP`/`mDCV`/`cLLI`, ICC, EXIF, and HDR gain maps |
+| `encodeStillPNG(_:options:)` / `exportStillPNG(_:to:options:)` | Pure-Swift PNG Third Edition HDR PQ/HLG 16-bit or BT.2390 tone-mapped SDR PNG output (`.hdrStillExport`) |
+
+### Alignment, frame metrics, and automated QC scanners
+
+| Method | Result |
+| --- | --- |
+| `solveAlignment(leader:follower:options:progress:)` / `resolveAlignmentSpan(leader:follower:leaderRange:anchors:options:)` | Hybrid audio/visual piecewise timeline alignment and manual anchor span refinement (`.autoAlignment`) |
+| `computePSNR(_:_:domain:regionOfInterest:)` / `computeSSIM(_:_:domain:regionOfInterest:)` / `compareFrames(_:_:domain:regionOfInterest:)` | Chroma-aware PSNR, global SSIM, and absolute deltas with subsampling-aware ROI |
+| `streamFrameDifferences(_:)` / `scanFrameDifferences(_:)` / `findFirstDifference(_:)` / `findNextDifference(_:after:)` | Pull-based aligned timeline difference scanning, drift detection, and anomaly navigation |
+| `streamBlackAndDuplicateScan(_:)` / `scanBlackAndDuplicateFrames(_:)` | Range-aware black spans and exact or reference-relative near-duplicate runs |
+| `streamMediaIntegrity(_:)` / `scanMediaIntegrity(_:)` | Container packet timing and optional decoder integrity audit |
+| `streamHDRMetadataTimeline(_:)` / `scanHDRMetadataTimeline(_:)` | Static color transitions, Dolby Vision Level 1 and Level 5 spans, and HDR10+ scene windows |
+
+**Importing `Foundation` alongside `PsychoFrame` (`TimelineAlignmentOptions`):** `Foundation` declares its own `AlignmentOptions` option set on macOS, and the `PsychoFrame` namespace enum shadows module-qualified type lookups. Whenever a host file imports both `Foundation` and `PsychoFrame`, use `TimelineAlignmentOptions` (a direct type alias for `AlignmentOptions`) when configuring `solveAlignment` or `resolveAlignmentSpan`.
+
+### Audio PCM extraction and QC
+
+| Method | Result |
+| --- | --- |
+| `extractWaveformPeaks(from:trackIndex:bucketCount:)` | Min, max and RMS buckets with track timing |
+| `extractPCM(_:)` / `streamPCM(_:)` / `extractAudioProbe(source:at:duration:sampleRate:trackIndex:)` | Exact-PTS PCM buffers, streaming chunks, and short mono probes with single-trim priming provenance |
+| `inspectAudio(_:configuration:)` | EBU R128 / ITU-R BS.1770-5 integrated, momentary, and short-term loudness, LRA, 4x true peak, and channel diagnostics |
+
+### Subtitles, bitmap extraction, discs, and lossless exports
+
+| Method | Result |
+| --- | --- |
+| `inspectASS(_:)` / `inspectASSBatch(_:)` | Off-clock 3-tier batch `libass` inspection, occlusion, clipping, and font diagnostics (`.assBatchInspection`) |
+| `diffASSVisuals(_:)` / `compareASSVisuals(_:)` | Shared-renderer ASS revision visual regression diff (`.assBatchInspection`) |
+| `extractBitmapSubtitles(_:)` / `extractAllBitmapSubtitles(_:)` | Pull-based PGS and DVD SPU bitmap extraction with forced flags and DVD palette provenance (`.bitmapSubtitleExtraction`) |
+| `exportLosslessClip(from:range:to:progress:)` | Packet copy with possible keyframe lead-in |
+| `probeDVDCSSLibrary(at:)` / `catalogDVD(at:dvdCSSLibraryPath:)` / `exportDVDTitleLossless(from:titleIndex:angle:chapterRange:to:dvdCSSLibraryPath:progress:)` | DVD CSS probe, title catalog, and lossless single-title or chapter-range export (GPL flavor) |
+| `catalogBDMV(at:)` / `inspectBDMVPlaylistRemux(from:playlistID:angle:chapterRange:)` / `exportBDMVPlaylistLossless(from:playlistID:angle:chapterRange:to:progress:)` / `exportBDMVPlaylistLosslessWithReport(from:playlistID:angle:chapterRange:to:progress:)` | Blu-ray playlist catalog, pre-flight remux plan, and lossless MKV export with optional structured report (both flavors) |
+
+Cancel the owning task and handle `CancellationError`. Reader jobs interrupt blocking reads. Breaking stream iteration stops further work. DVD cataloging checks cancellation on entry and can finish an in-progress scan.
 
 ## Integration rules of thumb
 
