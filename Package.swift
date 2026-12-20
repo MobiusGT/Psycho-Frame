@@ -4,7 +4,7 @@ import PackageDescription
 // Publish the ZIP on an existing dependency release first. Before tagging the Swift package,
 // set release to ("deps-1.2.3", "gpl", "<SwiftPM checksum from the uploaded .sha256 file>").
 // Use the asset's actual release tag and flavor. Keep nil for local XCFramework builds.
-let release: (tag: String, flavor: String, checksum: String)? = nil
+let release: (tag: String, flavor: String, checksum: String)? = ("deps-0.4.0", "gpl", "fdb126cc256b56d9a9f47c31825651c03e6a5be78ad5d3ea89451a6920249e61")
 let deps: Target
 if let release {
     let base = "https://github.com/MobiusGT/Psycho-Frame/releases/download/\(release.tag)"
