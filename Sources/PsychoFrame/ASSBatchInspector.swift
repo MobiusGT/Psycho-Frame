@@ -49,6 +49,10 @@ public enum ASSSampleTimes: Sendable {
     case midpoints
     /// Sorted unique starts, midpoints and exclusive ends.
     case transitionsAndMidpoints
+    /// Sorted unique event start and end boundaries plus inter-event and trailing clear-screen epochs.
+    case distinctEventSpans
+    /// Contiguous deduplicated frames stepped on the exact integer video frame grid inside active event intervals.
+    case distinctRenderedSpans(frameRate: RationalTime)
 
     func resolve(_ sessions: [ASSRenderSession]) throws -> [RationalTime] {
         switch self {
@@ -77,7 +81,127 @@ public enum ASSSampleTimes: Sendable {
                 }
             }
             return times.sorted().map { RationalTime(rawPTS: $0, timebase: .init(1, 1_000)) }
+        case .distinctEventSpans:
+            return try ASSSampleTimes.eventBoundaries(sessions)
+        case .distinctRenderedSpans(let frameRate):
+            return try ASSSampleTimes.renderedSpanStartTimes(sessions, frameRate: frameRate)
         }
+    }
+
+    static func eventBoundaries(_ sessions: [ASSRenderSession]) throws -> [RationalTime] {
+        var boundaries = Set<Int64>()
+        for session in sessions {
+            for event in session.events where event.Duration > 0 {
+                try Task.checkCancellation()
+                let start = event.Start
+                guard start >= 0, start <= Int64.max - event.Duration else { throw TimelineError.invalidArgument }
+                boundaries.insert(start)
+                boundaries.insert(start + event.Duration)
+            }
+        }
+        return boundaries.sorted().map { RationalTime(rawPTS: $0, timebase: .init(1, 1_000)) }
+    }
+
+    static func validateFrameRate(_ frameRate: RationalTime) throws -> (fpsNum: Int32, fpsDen: Int64) {
+        guard frameRate.value > 0, frameRate.timescale > 0,
+              let fpsNum = Int32(exactly: frameRate.value) else {
+            throw TimelineError.invalidArgument
+        }
+        return (fpsNum, Int64(frameRate.timescale))
+    }
+
+    static func activeFrameRanges(
+        _ sessions: [ASSRenderSession],
+        fpsNum: Int32,
+        fpsDen: Int64
+    ) throws -> [Range<Int64>] {
+        var intervals = [(start: Int64, end: Int64)]()
+        for session in sessions {
+            for event in session.events where event.Duration > 0 {
+                try Task.checkCancellation()
+                let start = event.Start
+                guard start >= 0, start <= Int64.max - event.Duration else { throw TimelineError.invalidArgument }
+                intervals.append((start, start + event.Duration))
+            }
+        }
+        guard !intervals.isEmpty else { return [] }
+        intervals.sort { ($0.start, $0.end) < ($1.start, $1.end) }
+
+        var merged = [(start: Int64, end: Int64)]()
+        for interval in intervals {
+            if let last = merged.last, interval.start <= last.end {
+                merged[merged.count - 1].end = max(last.end, interval.end)
+            } else {
+                merged.append(interval)
+            }
+        }
+
+        let denom = Int128(fpsDen) * 1_000
+        func firstFrame(atOrAfter ms: Int64) throws -> Int64 {
+            let num = Int128(ms) * Int128(fpsNum)
+            let frame = (num + denom - 1) / denom
+            guard let exact = Int64(exactly: frame) else { throw TimelineError.invalidArgument }
+            return exact
+        }
+
+        var ranges = [Range<Int64>]()
+        for interval in merged {
+            try Task.checkCancellation()
+            let lower = try firstFrame(atOrAfter: interval.start)
+            let upper = try firstFrame(atOrAfter: interval.end)
+            guard lower < upper else { continue }
+            if let last = ranges.last, lower <= last.upperBound {
+                ranges[ranges.count - 1] = last.lowerBound..<max(last.upperBound, upper)
+            } else {
+                ranges.append(lower..<upper)
+            }
+        }
+        return ranges
+    }
+
+    static func frameGridTime(_ frameIndex: Int64, fpsNum: Int32, fpsDen: Int64) throws -> RationalTime {
+        let ticks = Int128(frameIndex) * Int128(fpsDen)
+        guard let value = Int64(exactly: ticks) else { throw TimelineError.invalidArgument }
+        return RationalTime(value: value, timescale: fpsNum)
+    }
+
+    static func frameGridMillisecondsFloor(_ frameIndex: Int64, fpsNum: Int32, fpsDen: Int64) throws -> Int64 {
+        let ticks = Int128(frameIndex) * Int128(fpsDen) * 1_000
+        guard let ms = Int64(exactly: ticks / Int128(fpsNum)) else { throw TimelineError.invalidArgument }
+        return ms
+    }
+
+    private static func renderedSpanStartTimes(
+        _ sessions: [ASSRenderSession],
+        frameRate: RationalTime
+    ) throws -> [RationalTime] {
+        let (fpsNum, fpsDen) = try validateFrameRate(frameRate)
+        let ranges = try activeFrameRanges(sessions, fpsNum: fpsNum, fpsDen: fpsDen)
+        guard !ranges.isEmpty else { return [] }
+
+        var result = [RationalTime]()
+        for (rangeOffset, range) in ranges.enumerated() {
+            var hasPrevious = false
+            for frameIndex in range {
+                try Task.checkCancellation()
+                let ms = try frameGridMillisecondsFloor(frameIndex, fpsNum: fpsNum, fpsDen: fpsDen)
+                var changed = !hasPrevious
+                for session in sessions {
+                    let flag = try session.detectFrameChange(at: ms)
+                    if flag != 0 { changed = true }
+                }
+                hasPrevious = true
+                if changed {
+                    result.append(try frameGridTime(frameIndex, fpsNum: fpsNum, fpsDen: fpsDen))
+                }
+            }
+            // Emit the single clear-screen boundary at each inter-event gap and after the final event.
+            let clearTime = try frameGridTime(range.upperBound, fpsNum: fpsNum, fpsDen: fpsDen)
+            if rangeOffset < ranges.count - 1 || result.last != clearTime {
+                result.append(clearTime)
+            }
+        }
+        return result
     }
 }
 
@@ -177,13 +301,16 @@ public struct ASSBatchInspectionRequest: Sendable {
     public var includeCompositedFrame: Bool
     /// Optional video resizing and dithering. RGB conversion uses planar gbrp.
     public var output: ZScaleOutputOptions?
+    /// Whether `libass` may resolve missing faces through macOS CoreText system fonts.
+    public var allowSystemFontFallback: Bool
     /// Host opt-ins, including the required batch inspection capability.
     public var configuration: PsychoFrameConfiguration
 
     /// Creates an inspection without opening media or creating native handles.
     public init(script: ASSScriptSource, canvasSize: VideoSize, times: ASSSampleTimes = .midpoints,
                 fonts: [ASSFontSource] = [], mediaSource: MediaSource? = nil, includeCompositedFrame: Bool = false,
-                output: ZScaleOutputOptions? = nil, configuration: PsychoFrameConfiguration = .init()) {
+                output: ZScaleOutputOptions? = nil, allowSystemFontFallback: Bool = true,
+                configuration: PsychoFrameConfiguration = .init()) {
         self.script = script
         self.canvasSize = canvasSize
         self.times = times
@@ -191,6 +318,7 @@ public struct ASSBatchInspectionRequest: Sendable {
         self.mediaSource = mediaSource
         self.includeCompositedFrame = includeCompositedFrame
         self.output = output
+        self.allowSystemFontFallback = allowSystemFontFallback
         self.configuration = configuration
     }
 }
@@ -295,7 +423,13 @@ private actor ASSInspectionCursor {
     }
 
     private func prepare() throws {
-        let renderer = try ASSRenderSession(request.script, request.canvasSize, request.fonts, request.configuration)
+        let renderer = try ASSRenderSession(
+            request.script,
+            request.canvasSize,
+            request.fonts,
+            request.configuration,
+            allowSystemFontFallback: request.allowSystemFontFallback
+        )
         times = try request.times.resolve([renderer])
         record = renderer.provenance()
         session = renderer
@@ -424,22 +558,25 @@ final class ASSRenderSession {
     private var single: UnsafeMutablePointer<ASS_Track>?
     private let log: ASSLog
     private let script: Data
+    let allowSystemFontFallback: Bool
     let size: VideoSize
     let fingerprint: String
     var events: UnsafeBufferPointer<ASS_Event> {
         UnsafeBufferPointer(start: track.pointee.events, count: Int(track.pointee.n_events))
     }
 
-    static func validate(_ size: VideoSize) throws {
-        guard (1...16_384).contains(size.width), (1...16_384).contains(size.height),
-              size.width * size.height <= 33_554_432 else { throw PixelBufferError.invalidDimensions }
+    static func validate(_ size: VideoSize, maxWidth: Int = 16_384, maxHeight: Int = 16_384, maxPixels: Int = 33_554_432) throws {
+        guard (1...maxWidth).contains(size.width), (1...maxHeight).contains(size.height),
+              size.width * size.height <= maxPixels else { throw PixelBufferError.invalidDimensions }
     }
 
-    init(_ source: ASSScriptSource, _ size: VideoSize, _ fonts: [ASSFontSource], _ configuration: PsychoFrameConfiguration) throws {
+    init(_ source: ASSScriptSource, _ size: VideoSize, _ fonts: [ASSFontSource], _ configuration: PsychoFrameConfiguration,
+         allowSystemFontFallback: Bool = true, maxWidth: Int = 16_384, maxHeight: Int = 16_384, maxPixels: Int = 33_554_432) throws {
         try Task.checkCancellation()
         guard configuration.isEnabled(.assBatchInspection) else { throw ASSInspectionError.capabilityDisabled(.assBatchInspection) }
-        try Self.validate(size)
+        try Self.validate(size, maxWidth: maxWidth, maxHeight: maxHeight, maxPixels: maxPixels)
         let data = try source.bytes()
+        self.allowSystemFontFallback = allowSystemFontFallback
         self.size = size
         script = data
         fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -465,7 +602,11 @@ final class ASSRenderSession {
         }
         renderer = handle
         log.capture {
-            ass_set_fonts(handle, nil, "Helvetica Neue", Int32(ASS_FONTPROVIDER_CORETEXT.rawValue), nil, 1)
+            if allowSystemFontFallback {
+                ass_set_fonts(handle, nil, "Helvetica Neue", Int32(ASS_FONTPROVIDER_CORETEXT.rawValue), nil, 1)
+            } else {
+                ass_set_fonts(handle, nil, nil, Int32(ASS_FONTPROVIDER_NONE.rawValue), nil, 0)
+            }
             ass_set_hinting(handle, ASS_HINTING_NONE)
             ass_set_shaper(handle, ASS_SHAPING_COMPLEX)
             ass_set_frame_size(handle, Int32(size.width), Int32(size.height))
@@ -554,6 +695,27 @@ final class ASSRenderSession {
     func bitmap(_ time: Int64) throws -> Data {
         defer { _ = log.drain() }
         return try rgba(images(track, time), picture: nil).data
+    }
+
+    func detectFrameChange(at time: Int64) throws -> Int32 {
+        try Task.checkCancellation()
+        var detectChange: Int32 = 0
+        _ = log.capture { ass_render_frame(renderer, track, time, &detectChange) }
+        return detectChange
+    }
+
+    func renderImagesWithChange(at time: Int64) throws -> ([ASS_Image], Int32) {
+        try Task.checkCancellation()
+        defer { _ = log.drain() }
+        var detectChange: Int32 = 0
+        var node = log.capture { ass_render_frame(renderer, track, time, &detectChange) }
+        var list = [ASS_Image]()
+        while let image = node?.pointee {
+            node = image.next
+            guard image.w > 0, image.h > 0, image.color & 255 != 255, image.bitmap != nil else { continue }
+            list.append(image)
+        }
+        return (list, detectChange)
     }
 }
 
@@ -660,9 +822,11 @@ private extension ASSRenderSession {
             let event = events[index]
             return event.Start <= ms && Int128(ms) - Int128(event.Start) < Int128(event.Duration)
         }.sorted { (events[$0].Layer, events[$0].ReadOrder) < (events[$1].Layer, events[$1].ReadOrder) }
-        for index in active {
-            try Task.checkCancellation()
-            log.supplement(events[index], track: track.pointee)
+        if allowSystemFontFallback {
+            for index in active {
+                try Task.checkCancellation()
+                log.supplement(events[index], track: track.pointee)
+            }
         }
         // A surviving event may retain a collision offset from an earlier sample.
         let isolated = try active.map { try isolate($0, at: ms, compareMasks: active.count > 1) }

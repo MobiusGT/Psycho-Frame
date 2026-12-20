@@ -45,11 +45,12 @@
 - `PCMExtraction.swift` - `PCMExtractionRequest`, `extractPCM`, `streamPCM`, `extractAudioProbe`, placement and timing provenance
 - `AudioQC.swift` - `AudioQCAccumulator`, `inspectAudio`, EBU R128, true peak and channel inspection
 - `LiveASSEngine.swift`, `SubtitleTypes.swift`, `EmbeddedSubtitleStream.swift` - Per-player libass, `LiveASSSlot`, `RenderedSubtitleRect`
-- `ASSBatchInspector.swift` - Pull-based libass inspection, isolated and composed ink, occlusion, font diagnostics and optional video compositing
+- `ASSBatchInspector.swift` - Pull-based libass inspection, isolated and composed ink, occlusion, `allowSystemFontFallback`, font diagnostics and optional video compositing
+- `ASSBitmapRasterizer.swift` - Pull-based transparent ASS RGBA rasterization (`Float32` compositing, `.premultipliedRGBA8`/`.straightRGBA8`, active region clustering, exact event/frame-grid spans)
 - `SubtitleVisualDiff.swift` - Shared-renderer ASS revision comparison, connected regions, layout classification and summary
 - `DVDTypes.swift`, `DVDSelection.swift`, `DVDSourceProvider.swift` - `DVDCatalog`, `DVDFolderResolver.resolve`, `ResolvedMediaSelection`
 - `DVDTitleExporter.swift`, `LosslessClip.swift`, `MediaProber.swift` - `exportDVDTitleLossless`, `exportLosslessClip`, `PsychoFrameTools.probe`
 - `BDMVTypes.swift`, `BDMVSourceProvider.swift`, `BDMVSelection.swift` - `BDMVCatalog`, MPLS/CLPI parsers, `FolderBDMVSourceProvider`, `selectingPlaylist`, `catalogBDMV`
 - `BitmapSubtitleExtractor.swift`, `SubtitleDecoder.swift` - Pull-based PGS and DVD SPU extraction, forced objects, display bounds and DVD palettes. `MediaProber.swift` accepts standalone SUP
 - `BDMVPlaylistExporter.swift`, `BDMVTypes.swift` - `inspectBDMVPlaylistRemux`, `exportBDMVPlaylistLossless` and `exportBDMVPlaylistLosslessWithReport` (MKV, LPCM rewrap, PGS merge). Format notes in `docs/reference/bdmv.md`
-- `PsychoFrame.docc/` - DocC landing page `PsychoFrame.md`, `PsychoFrameController` and `PsychoFrameTools` topics, and six host/subsystem articles covering all v0.4.0 APIs. Every public symbol has `///` docs
+- `PsychoFrame.docc/` - DocC landing page `PsychoFrame.md`, `PsychoFrameController` and `PsychoFrameTools` topics, and six host/subsystem articles covering all v0.4.1 APIs. Every public symbol has `///` docs

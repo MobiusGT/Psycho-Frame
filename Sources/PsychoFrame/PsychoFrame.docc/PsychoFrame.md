@@ -294,6 +294,9 @@ task, timer, cache, Metal pipeline, or extra decode pass.
 - ``ASSGlyphDiagnosticConfidence``
 - ``ASSBatchInspectionReport``
 - ``ASSInspectionError``
+- ``ASSBitmapPixelFormat``
+- ``ASSBitmapRasterizationRequest``
+- ``ASSRasterizedBitmapFrame``
 - ``SubtitleVisualDiffRequest``
 - ``SubtitleVisualChangeKind``
 - ``SubtitleVisualDiffSample``

@@ -73,6 +73,7 @@
 
 - ``inspectASS(_:)``
 - ``inspectASSBatch(_:)``
+- ``rasterizeASSBitmaps(_:)``
 - ``diffASSVisuals(_:)``
 - ``compareASSVisuals(_:)``
 - ``extractBitmapSubtitles(_:)``

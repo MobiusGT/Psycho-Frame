@@ -25,6 +25,7 @@
 - `PCMExtractionTests.swift` - PCM fixtures, compressed AAC/Opus single-trim priming, sample alignment, resampling, stream parity and cancellation
 - `AudioQCTests.swift` - Analytical loudness, gating, true peak, layout and channel diagnostics
 - `ASSBatchInspectionTests.swift` - ASS fixtures, private font evidence, collision, occlusion, clipping, cancellation and synthetic MP4 compositing
+- `ASSBitmapRasterizationTests.swift` - Transparent ASS RGBA rasterization, Float32 premultiplied/straight precision, active region clustering, rational frame-grid spans, `allowSystemFontFallback: false`, and validation/cancellation guards
 - `SubtitleVisualDiffTests.swift` - Exact rectangle and color references, translation, event transitions and diff cancellation
 - `BDMVRemuxReportTests.swift` - Read-only plans, stream routing, packet totals, keyframe lead-in and contiguous chapter parity
 - `BitmapSubtitleExtractionTests.swift` - Binary SUP and DVD SPU fixtures, forced flags, clear times, palette provenance, limits and cancellation

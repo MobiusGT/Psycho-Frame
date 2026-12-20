@@ -43,16 +43,26 @@ lists every region on screen. Each ``RenderedSubtitleRect`` carries video pixel 
 coordinates; ``ViewportGeometry/viewRect(for:in:)`` maps one into the viewport for safe-area and
 collision overlays.
 
-### Off-clock ASS batch inspection and visual diff
+### Off-clock ASS batch inspection, transparent RGBA rasterization, and visual diff
 
-Enable ``PsychoFrameCapability/assBatchInspection`` to run isolated off-clock `libass` analysis without
-a live playback controller:
+Enable ``PsychoFrameCapability/assBatchInspection`` to run isolated off-clock `libass` analysis and
+rasterization without a live playback controller or video decoder:
 
 - ``PsychoFrameTools/inspectASS(_:)`` and ``PsychoFrameTools/inspectASSBatch(_:)`` accept an
   ``ASSBatchInspectionRequest`` (script text or file, private ``ASSFontSource`` fonts, explicit or
-  script-derived ``ASSSampleTimes``, and optional video compositing). Each ``ASSInspectionSample``
-  reports per-event isolated bounds, composed bounds, visible contribution after occlusion,
-  ``ASSCanvasEdge`` clipping, three-tier ``ASSAttributionConfidence``, and ``ASSFontDiagnostic`` entries.
+  script-derived ``ASSSampleTimes``, optional `allowSystemFontFallback`, and optional video
+  compositing). Each ``ASSInspectionSample`` reports per-event isolated bounds, composed bounds,
+  visible contribution after occlusion, ``ASSCanvasEdge`` clipping, three-tier
+  ``ASSAttributionConfidence``, and ``ASSFontDiagnostic`` entries.
+- ``PsychoFrameTools/rasterizeASSBitmaps(_:)`` accepts an ``ASSBitmapRasterizationRequest`` and streams
+  ``ASSRasterizedBitmapFrame`` bitmaps composited in `Float32` premultiplied RGBA over a transparent
+  canvas and quantized once to ``ASSBitmapPixelFormat/premultipliedRGBA8`` or
+  ``ASSBitmapPixelFormat/straightRGBA8``. Use ``ASSSampleTimes/distinctEventSpans`` for static
+  start/end epochs or ``ASSSampleTimes/distinctRenderedSpans(frameRate:)`` to step animated scripts on
+  an exact rational frame grid inside active event intervals while collapsing silent gaps and
+  trailing clear-screen epochs into empty frames. Set `allowSystemFontFallback` to `false` on either
+  ``ASSBitmapRasterizationRequest`` or ``ASSBatchInspectionRequest`` to restrict `libass` strictly to
+  attached private fonts.
 - ``PsychoFrameTools/diffASSVisuals(_:)`` and ``PsychoFrameTools/compareASSVisuals(_:)`` compare
   baseline and candidate scripts on a shared renderer using ``SubtitleVisualDiffRequest``, returning
   ``SubtitleVisualDiffSample`` pixel deltas, connected changed regions, ``SubtitleVisualChangeKind``

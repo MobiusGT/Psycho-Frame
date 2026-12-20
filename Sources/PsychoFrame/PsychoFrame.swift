@@ -271,7 +271,7 @@ public struct PsychoFrameConfiguration: Sendable, Hashable {
 /// Module namespace and build metadata for the Psycho Frame library.
 public enum PsychoFrame {
     /// Library semantic version.
-    public static let version: String = "0.4.0"
+    public static let version: String = "0.4.1"
 
     /// Upstream `sdusteric/reel` release tag from which this fork was bootstrapped.
     public static let upstreamReelBaseVersion: String = "0.1.5"

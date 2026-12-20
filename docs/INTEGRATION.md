@@ -6,7 +6,7 @@ Use Swift 6.4+ in Swift 6 mode on macOS 27+ (Apple Silicon). Add these entries t
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.0")
+.package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.1")
 
 // Host target dependencies
 .product(name: "PsychoFrame", package: "Psycho-Frame")
@@ -122,7 +122,7 @@ Use fast previews during a drag and commit an exact seek on release. Keyframe ju
 | `.autoAlignment` | Hybrid audio/visual piecewise timeline alignment solver | Rejects before reading files or creating FFT plans |
 | `.hdrStillExport` | Pure-Swift PNG Third Edition HDR/SDR still encoding and export | Rejects before rasterizing or touching disk |
 | `.videoScopes` | Opt-in Metal and software video scopes (`VideoScopeEngine`) | Rejects before compiling Metal shaders or allocating GPU scratch buffers |
-| `.assBatchInspection` | Off-clock 3-tier batch ASS inspection and visual subtitle diff | Rejects before reading scripts or creating `libass` instances |
+| `.assBatchInspection` | Off-clock 3-tier batch ASS inspection, transparent ASS RGBA rasterization, and visual subtitle diff | Rejects before reading scripts or creating `libass` instances |
 | `.bitmapSubtitleExtraction` | Pull-based PGS and DVD SPU bitmap subtitle extraction | Rejects before demuxing or decoding bitmap subtitles |
 
 ## HDR output
@@ -398,7 +398,8 @@ Call these static `PsychoFrameTools` methods independently of a controller. Use 
 
 | Method | Result |
 | --- | --- |
-| `inspectASS(_:)` / `inspectASSBatch(_:)` | Off-clock 3-tier batch `libass` inspection, occlusion, clipping, and font diagnostics (`.assBatchInspection`) |
+| `inspectASS(_:)` / `inspectASSBatch(_:)` | Off-clock 3-tier batch `libass` inspection, occlusion, clipping, strict private-font option (`allowSystemFontFallback`), and font diagnostics (`.assBatchInspection`) |
+| `rasterizeASSBitmaps(_:)` | Pull-based transparent ASS RGBA rasterization (`.premultipliedRGBA8` or `.straightRGBA8`, active region clusters, exact event or rational frame-grid spans, and optional `allowSystemFontFallback: false`; `.assBatchInspection`) |
 | `diffASSVisuals(_:)` / `compareASSVisuals(_:)` | Shared-renderer ASS revision visual regression diff (`.assBatchInspection`) |
 | `extractBitmapSubtitles(_:)` / `extractAllBitmapSubtitles(_:)` | Pull-based PGS and DVD SPU bitmap extraction with forced flags and DVD palette provenance (`.bitmapSubtitleExtraction`) |
 | `exportLosslessClip(from:range:to:progress:)` | Packet copy with possible keyframe lead-in |
